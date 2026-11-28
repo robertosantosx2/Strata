@@ -3908,7 +3908,7 @@ struct InkCudaRunner {
         // probe for pinned arenas where exact CUDA-Graph staging is available.
         if (!h.sec4_is_pinned) {
             h.set_lane(false);
-            std::fprintf(stderr, "[InkHybrid] cold experts: auto selects CPU for pageable host arena (STRATA_INK_EXACT=1 forces GPU copy-in)\\n");
+            std::fprintf(stderr, "[InkHybrid] cold experts: auto selects CPU for pageable host arena (STRATA_INK_EXACT=1 forces GPU copy-in)\n");
             log_lane_config();
             return;
         }
