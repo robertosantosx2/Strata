@@ -15,6 +15,13 @@ Expected SHA-256:
 
 The MSI RTX 3050 (sm_86) has passed CUDA selfcheck and a 16-token CUDA benchmark with opt-in CPU-preferred Unified Memory. The observed baseline was approximately 0.3 prompt tokens/s and 1.0 decode tokens/s. The run placed 424 experts on the GPU and 2,648 in host RAM.
 
+## Opt-in behavior in the CUDA port
+
+- `STRATA_INK_MANAGED_TRUNK=1` requests a CPU-preferred CUDA Unified Memory allocation for the trunk. It requires managed memory and concurrent managed access on the selected GPU.
+- This port deliberately rejects the managed-trunk option with layer split or dual-GPU execution; those paths need separate multi-GPU placement and validation.
+- With the variable unset, the existing `cudaMalloc` + host-to-device copy path remains unchanged.
+- For cold experts, pageable host arenas select CPU compute automatically; pinned arenas retain the launch probe. `STRATA_INK_EXACT=1` forces GPU copy-in for comparison.
+
 ## Why the first benchmark is not an optimized baseline
 
 The first run omitted `--ctx`. The engine therefore retained its large default context (about 31,744 effective tokens) and reserved substantial KV capacity even though the benchmark only used a 32-token prompt and generated 16 tokens. For short benchmark workloads, explicitly bound context to the workload. This does not change model weights or quantization.
