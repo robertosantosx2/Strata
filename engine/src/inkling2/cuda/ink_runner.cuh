@@ -327,8 +327,13 @@ struct InkCudaModel {
             err = std::string("cudaMallocManaged trunk allocation failed: ") + cudaGetErrorString(e);
             return false;
         }
-        e = cudaMemAdvise(d_trunk, alloc_bytes, cudaMemAdviseSetPreferredLocation, cudaCpuDeviceId);
-        if (e == cudaSuccess) e = cudaMemAdvise(d_trunk, alloc_bytes, cudaMemAdviseSetAccessedBy, primary_gpu);
+        cudaMemLocation cpu_location{};
+        cpu_location.type = cudaMemLocationTypeHost;
+        cudaMemLocation gpu_location{};
+        gpu_location.type = cudaMemLocationTypeDevice;
+        gpu_location.id = primary_gpu;
+        e = cudaMemAdvise(d_trunk, alloc_bytes, cudaMemAdviseSetPreferredLocation, cpu_location);
+        if (e == cudaSuccess) e = cudaMemAdvise(d_trunk, alloc_bytes, cudaMemAdviseSetAccessedBy, gpu_location);
         if (e != cudaSuccess) {
             err = std::string("Unified Memory trunk advice failed: ") + cudaGetErrorString(e);
             cudaFree(d_trunk);
