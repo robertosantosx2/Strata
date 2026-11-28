@@ -3888,7 +3888,7 @@ struct InkCudaRunner {
         auto& h = m.hybrid;
         const auto log_lane_config = [&]() {
             std::fprintf(stderr,
-                         "[InkHybrid] cold lane config: lane=%s host=%s graph=%s workers=%d\\n",
+                         "[InkHybrid] cold lane config: lane=%s host=%s graph=%s workers=%d\n",
                          h.exact_mode ? "exact-gpu" : "cpu",
                          h.sec4_is_pinned ? "pinned-direct" : "pageable-bounce",
                          h.exact_graph ? "enabled" : "eager",
@@ -3899,7 +3899,7 @@ struct InkCudaRunner {
             return;   // forced lane, or nothing is cold
         }
         if (m.ls_active || has_img_step) {
-            std::fprintf(stderr, "[InkHybrid] cold experts: no launch probe on this configuration, computed on the CPU where they are\\n");
+            std::fprintf(stderr, "[InkHybrid] cold experts: no launch probe on this configuration, computed on the CPU where they are\n");
             log_lane_config();
             return;
         }
