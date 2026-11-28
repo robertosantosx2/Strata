@@ -3903,6 +3903,15 @@ struct InkCudaRunner {
             log_lane_config();
             return;
         }
+        // A pageable host arena requires eager bounce-ring transfers. MSI A/B evidence
+        // showed CPU cold-expert compute is faster in this mode; reserve the launch
+        // probe for pinned arenas where exact CUDA-Graph staging is available.
+        if (!h.sec4_is_pinned) {
+            h.set_lane(false);
+            std::fprintf(stderr, "[InkHybrid] cold experts: auto selects CPU for pageable host arena (STRATA_INK_EXACT=1 forces GPU copy-in)\\n");
+            log_lane_config();
+            return;
+        }
         // The first 24 token ids of a plain chat prompt (the chat template's header and a user question): the experts they route to are those of real text,
         // not of random ids, so the probe's share of cold experts is close to a request's.
         static const int32_t kProbeTok[24] = {200002, 200004, 34182, 279, 154554, 150628, 25, 220, 15, 200010, 200000, 200004,
