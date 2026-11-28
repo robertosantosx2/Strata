@@ -242,6 +242,7 @@ struct InkCudaModel {
     bool trunk_attn_fp16 = false;  // true on sm_70/75: .attn.* BF16 weights converted in-place to FP16 at load!
 
     uint8_t* d_trunk = nullptr;
+    bool d_trunk_managed = false;
     uint8_t* d_sec4  = nullptr;
     uint8_t* d_sec4_peer = nullptr;
     uint8_t* h_sec4_pinned = nullptr;  // optional pinned overflow for 8/12/16 GB GPUs
@@ -302,6 +303,45 @@ struct InkCudaModel {
         return (avail > os_res) ? static_cast<size_t>(avail - os_res) : 0u;
     }
 
+    // Opt-in host-preferred Unified Memory for trunks larger than device VRAM.
+    // Set STRATA_INK_MANAGED_TRUNK=1 only on GPUs with concurrent managed access.
+    bool allocate_trunk_storage(size_t bytes, std::string& err) {
+        const size_t alloc_bytes = std::max<size_t>(256, bytes);
+        const char* managed_env = std::getenv("STRATA_INK_MANAGED_TRUNK");
+        if (!managed_env || std::strcmp(managed_env, "1") != 0) {
+            INK_CK(cudaMalloc(&d_trunk, alloc_bytes));
+            return true;
+        }
+
+        int managed = 0, concurrent = 0;
+        cudaError_t e = cudaDeviceGetAttribute(&managed, cudaDevAttrManagedMemory, primary_gpu);
+        if (e == cudaSuccess) e = cudaDeviceGetAttribute(&concurrent, cudaDevAttrConcurrentManagedAccess, primary_gpu);
+        if (e != cudaSuccess || !managed || !concurrent) {
+            err = "STRATA_INK_MANAGED_TRUNK=1 requires managed memory and concurrent managed access on the selected GPU";
+            if (e != cudaSuccess) err += std::string(": ") + cudaGetErrorString(e);
+            return false;
+        }
+
+        e = cudaMallocManaged(&d_trunk, alloc_bytes, cudaMemAttachGlobal);
+        if (e != cudaSuccess) {
+            err = std::string("cudaMallocManaged trunk allocation failed: ") + cudaGetErrorString(e);
+            return false;
+        }
+        e = cudaMemAdvise(d_trunk, alloc_bytes, cudaMemAdviseSetPreferredLocation, cudaCpuDeviceId);
+        if (e == cudaSuccess) e = cudaMemAdvise(d_trunk, alloc_bytes, cudaMemAdviseSetAccessedBy, primary_gpu);
+        if (e != cudaSuccess) {
+            err = std::string("Unified Memory trunk advice failed: ") + cudaGetErrorString(e);
+            cudaFree(d_trunk);
+            d_trunk = nullptr;
+            return false;
+        }
+
+        d_trunk_managed = true;
+        std::fprintf(stderr, "[InkCUDA] trunk: Unified Memory, CPU-preferred (%zu MiB), GPU %d concurrent access\n",
+                     alloc_bytes / (1024u * 1024u), primary_gpu);
+        return true;
+    }
+
     bool load(const std::string& strata_path, int gpu_id, bool build_screen, std::string& err,
               size_t extra_reserve_bytes = 0, double vram_experts_gb = -1.0,
               double ram_experts_gb = -1.0, bool ssd_experts = false, int cpu_threads = 0) {
@@ -322,7 +362,7 @@ struct InkCudaModel {
 
         double t0 = now_s();
         // 1. Load Section 1 (Contiguous GPU Trunk + DSpark) in one DMA transfer
-        INK_CK(cudaMalloc(&d_trunk, trunk_bytes));
+        if (!allocate_trunk_storage(trunk_bytes, err)) return false;
         {
             const size_t CH = 64ull << 20;
             uint8_t* hbuf = halloc_pinned<uint8_t>(std::min(CH, trunk_bytes));
@@ -333,7 +373,8 @@ struct InkCudaModel {
                     cudaFreeHost(hbuf);
                     return false;
                 }
-                INK_CK(cudaMemcpy(d_trunk + done, hbuf, want, cudaMemcpyHostToDevice));
+                if (d_trunk_managed) std::memcpy(d_trunk + done, hbuf, want);
+                else INK_CK(cudaMemcpy(d_trunk + done, hbuf, want, cudaMemcpyHostToDevice));
                 done += want;
             }
             INK_CK(cudaFreeHost(hbuf));
@@ -1010,8 +1051,11 @@ struct InkCudaModel {
         std::vector<uint8_t> sec1;
         if (!mf.read_section1(sec1, err)) return false;
         trunk_bytes = sec1.size();
-        INK_CK(cudaMalloc(&d_trunk, std::max<size_t>(256, trunk_bytes)));
-        if (trunk_bytes > 0) INK_CK(cudaMemcpy(d_trunk, sec1.data(), trunk_bytes, cudaMemcpyHostToDevice));
+        if (!allocate_trunk_storage(trunk_bytes, err)) return false;
+        if (trunk_bytes > 0) {
+            if (d_trunk_managed) std::memcpy(d_trunk, sec1.data(), trunk_bytes);
+            else INK_CK(cudaMemcpy(d_trunk, sec1.data(), trunk_bytes, cudaMemcpyHostToDevice));
+        }
         double t_trunk = now_s() - t0;
 
         trunk_attn_fp16 = stage_trunk_attn_fp16[0];
