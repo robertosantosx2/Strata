@@ -3886,9 +3886,21 @@ struct InkCudaRunner {
     // Runs once after the runner exists, before any request; a slot is reset when a request takes it, so the probe leaves no state behind.
     void pick_cold_lane() {
         auto& h = m.hybrid;
-        if (h.lane_pref != 0 || !h.active || m.n_host_experts == 0) return;   // forced lane, or nothing is cold
+        const auto log_lane_config = [&]() {
+            std::fprintf(stderr,
+                         "[InkHybrid] cold lane config: lane=%s host=%s graph=%s workers=%d\\n",
+                         h.exact_mode ? "exact-gpu" : "cpu",
+                         h.sec4_is_pinned ? "pinned-direct" : "pageable-bounce",
+                         h.exact_graph ? "enabled" : "eager",
+                         h.n_threads);
+        };
+        if (h.lane_pref != 0 || !h.active || m.n_host_experts == 0) {
+            if (h.active && m.n_host_experts > 0) log_lane_config();
+            return;   // forced lane, or nothing is cold
+        }
         if (m.ls_active || has_img_step) {
-            std::fprintf(stderr, "[InkHybrid] cold experts: no launch probe on this configuration, computed on the CPU where they are\n");
+            std::fprintf(stderr, "[InkHybrid] cold experts: no launch probe on this configuration, computed on the CPU where they are\\n");
+            log_lane_config();
             return;
         }
         // The first 24 token ids of a plain chat prompt (the chat template's header and a user question): the experts they route to are those of real text,
@@ -3928,6 +3940,7 @@ struct InkCudaRunner {
                      kTimed, t_cpu, t_card, exact ? "copied into the card and computed by its kernels (identical answers wherever an expert lives)"
                                                   : "computed on the CPU where they are (the answer can differ from an all-resident run in rounding)",
                      " (STRATA_INK_EXACT=1 or 0 forces a lane)");
+        log_lane_config();
     }
 
     // Speculative Tree-32 / Block-8 verify (100% CUDA-Graph capturable with safe eager fallback!)
