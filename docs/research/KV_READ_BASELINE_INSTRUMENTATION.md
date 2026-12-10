@@ -28,7 +28,11 @@ The KV-cache layer allocates K/V tensors, maintains cells/slots, prepares micro-
 
 The host-side `app/host/src/lib/chat-metrics.ts` reports token/context usage; it is not an engine KV traffic counter. The similarly named `app/host/src/lib/attention.ts` is notification/sound UI code and is unrelated to model attention.
 
-**Required next code investigation:** trace the graph's attention operation from graph construction through backend dispatch to the selected CPU/GPU attention kernel. Select the narrowest common point that can count logical K/V consumption without pretending that backend tensor transfer equals kernel memory traffic. If exact physical bytes are not observable in a backend, label the metric as estimated/logical and document its derivation.
+**CPU hook located:** `engine/third_party/strata-llama/ggml/src/ggml-cpu/ops.cpp` contains `ggml_compute_forward_flash_attn_ext_f16_one_chunk` (around line 8614), `ggml_compute_forward_flash_attn_ext_tiled` (around line 8852), and dispatch in `ggml_compute_forward_flash_attn_ext` (around line 9348, at the inspected tree revision). These are kernel-side candidates; the KV allocator is not.
+
+**Integration blocker:** `struct ggml_compute_params` in `ggml-cpu-impl.h` currently carries `ith/nth`, work-buffer fields, `threadpool`, and `use_ref`, but no caller-owned metrics context. `ggml-cpu.c` initializes it in the graph worker path (around line 3122). A global/static counter or heap allocation in the kernel would violate the ownership and concurrency rules. Before instrumenting `ops.cpp`, trace `ggml_cplan` creation and graph execution so an opt-in context can be carried into `ggml_compute_params`, with per-worker slots and an explicit reset/read lifecycle. The initial implementation should count logical K/V bytes for one CPU kernel variant only. Do not call them physical DRAM bytes.
+
+GPU kernels remain separate measurement paths; host/backend copies are not substitutes for bytes consumed by a device attention kernel.
 
 ## 3. Counter contract
 
