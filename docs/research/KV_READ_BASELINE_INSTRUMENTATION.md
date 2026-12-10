@@ -30,7 +30,16 @@ The host-side `app/host/src/lib/chat-metrics.ts` reports token/context usage; it
 
 **CPU hook located:** `engine/third_party/strata-llama/ggml/src/ggml-cpu/ops.cpp` contains `ggml_compute_forward_flash_attn_ext_f16_one_chunk` (around line 8614), `ggml_compute_forward_flash_attn_ext_tiled` (around line 8852), and dispatch in `ggml_compute_forward_flash_attn_ext` (around line 9348, at the inspected tree revision). These are kernel-side candidates; the KV allocator is not.
 
-**Integration blocker:** `struct ggml_compute_params` in `ggml-cpu-impl.h` currently carries `ith/nth`, work-buffer fields, `threadpool`, and `use_ref`, but no caller-owned metrics context. `ggml-cpu.c` initializes it in the graph worker path (around line 3122). A global/static counter or heap allocation in the kernel would violate the ownership and concurrency rules. Before instrumenting `ops.cpp`, trace `ggml_cplan` creation and graph execution so an opt-in context can be carried into `ggml_compute_params`, with per-worker slots and an explicit reset/read lifecycle. The initial implementation should count logical K/V bytes for one CPU kernel variant only. Do not call them physical DRAM bytes.
+**Integration design (no public ggml_cplan layout change):** add a separate opt-in API, ggml_graph_compute_with_metrics(cgraph, cplan, metrics), while preserving ggml_graph_compute() and ggml_graph_compute_with_ctx() unchanged. The new API validates a versioned caller-owned metrics header and a caller-owned per-worker slot array sized for the effective cplan->n_threads. It passes the metrics context through an internal graph-compute implementation into the internal threadpool; the graph worker then sets a per-worker pointer in ggml_compute_params. The internal threadpool pointer is installed only for the duration of that graph-compute call and cleared before return. No process-global state, hidden allocation, or public ggml_cplan ABI change is needed. The caller zeroes/reuses the slots only when no graph is executing and reads them only after graph completion.
+
+Proposed v1 layout (all fields fixed-width, caller-owned, versioned):
+- header: version, struct_size, worker_capacity, reserved-zero;
+- workers: pointer to worker_capacity slots;
+- each worker slot: logical_k_bytes, logical_v_bytes, overflow_flags, reserved-zero.
+
+The first implementation should instrument only ggml_compute_forward_flash_attn_ext_f16_one_chunk. In that function, count one K row and one V row only after the mask check admits the KV position and immediately around the actual K/V consumption. Derive row bytes from the tensor type and row geometry (not the stride including padding); saturate local per-call totals, then merge once into that worker's slot using checked/saturating arithmetic. This avoids atomics and per-element instrumentation. A partials invocation counts the K/V rows it actually consumes; the later partial reduction does not count them again. Report these as logical bytes processed by this CPU kernel variant, not physical DRAM traffic. The tiled kernel and GPU backends remain uninstrumented until their own access semantics are independently defined.
+
+The graph-compute call is synchronous: the metrics pointer lifetime spans the call; no worker may retain it after return. Concurrent graph executions must use distinct threadpools and metrics blocks. Reusing one threadpool concurrently remains unsupported, consistent with its existing mutable graph/cplan state.
 
 GPU kernels remain separate measurement paths; host/backend copies are not substitutes for bytes consumed by a device attention kernel.
 
@@ -95,11 +104,11 @@ This RFC does not implement GQA shared-read optimization, KV INT8, scheduling, p
 
 ## 8. Proposed implementation sequence
 
-1. Trace graph attention op to concrete backend kernels and document exact hook points.
-2. Add the opt-in counter contract and one CPU backend implementation.
-3. Add deterministic counter tests and disabled-path regression coverage.
-4. Add backend-specific implementations only where semantics are equivalent.
-5. Capture a reproducible baseline.
+1. Implement the versioned caller-owned metrics API without changing ggml_cplan layout.
+2. Thread the scoped metrics pointer through the internal threadpool and ggml_compute_params.
+3. Instrument only the F16 one-chunk CPU kernel with mask-aware logical row-byte accounting.
+4. Add deterministic geometry, overflow, worker-isolation, disabled-path, and token/logit parity tests.
+5. Capture a reproducible CPU baseline; add backend-specific paths only with separately defined semantics.
 6. Only then prototype GQA shared-read scheduling behind a separate flag and compare parity plus end-to-end TPOT.
 
 No hardware-specific validation is required until the code-level CI and deterministic tests pass.
