@@ -112,3 +112,15 @@ This RFC does not implement GQA shared-read optimization, KV INT8, scheduling, p
 6. Only then prototype GQA shared-read scheduling behind a separate flag and compare parity plus end-to-end TPOT.
 
 No hardware-specific validation is required until the code-level CI and deterministic tests pass.
+
+
+## Source-trace findings (2026-12-10)
+
+- There is exactly one graph-worker construction site for `ggml_compute_params` in the vendored CPU backend: `ggml_graph_compute_thread()` in `ggml-cpu.c`. It initializes `ith/nth`, work buffer, threadpool, and `use_ref`. The metrics slot can be attached there without touching individual operation dispatch call sites.
+- The internal `ggml_threadpool` owns the graph/cplan pointers and worker array. `ggml_graph_compute()` either creates a disposable pool or updates a caller-supplied pool, kicks workers, waits for completion, and then returns synchronously. A scoped metrics pointer can therefore be installed on that pool before kickoff and cleared after the graph barrier/return path. It must not be stored in `ggml_cplan` or retained by a worker.
+- The worker slot is selected by `state->ith`; the CPU attention kernel receives the same `ggml_compute_params` pointer on each dispatch. This provides a single-writer slot per worker and avoids atomics. The API must reject a metrics block whose worker capacity is below `cplan->n_threads` (conservative even if the existing pool later clamps the effective count).
+- Public declarations belong in `ggml-cpu.h`; the existing public `ggml_cplan` struct in that header remains unchanged. Invalid metrics version/size/capacity should return `GGML_STATUS_FAILED` before workers are started. Existing `ggml_graph_compute()` and `ggml_graph_compute_with_ctx()` retain their current behavior by delegating to an internal implementation with a null metrics pointer.
+- The chosen kernel has contiguous dimension-0 rows and already asserts row-contiguous K/V inputs. Use `ggml_row_size(type, ne0)` for the logical row size; do not use `nb[1]`, which can include padding. The loop's `mv == -INFINITY` check is the gate: only admitted KV positions reach the K dot and V accumulation. Local per-invocation totals can be merged once into the worker slot after the loop.
+- **Test integration constraint:** the vendored ggml CMake explicitly forces `GGML_BUILD_TESTS=OFF`, and this checkout has no ggml-owned test directory. Strata's independent `engine/tests/core` CTest targets are the appropriate place for a CPU-only contract test, linked against the actual in-tree ggml CPU target. The test must exercise invalid version/size/capacity, disabled-path parity, deterministic small F16 attention byte counts, mask exclusion, worker-slot isolation, and saturation. A docs-only or header-layout test is not sufficient to claim the kernel counters work.
+
+This source trace narrows the implementation to three production files (`ggml-cpu.h`, `ggml-cpu-impl.h`, `ggml-cpu.c`, plus `ops.cpp`) and one Strata CTest target. Runtime edits remain gated on adding that executable test in the same change; do not ship a metrics API without an executable consumer test.
