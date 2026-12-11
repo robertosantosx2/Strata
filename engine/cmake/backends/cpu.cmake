@@ -614,6 +614,11 @@ if(STRATA_BUILD_TESTS)
   add_executable(expert_multi_test src/kernels/cpu/expert_multi_test.cpp)
   target_link_libraries(expert_multi_test PRIVATE strata_kernels_cpu)
   add_test(NAME expert_multi_test COMMAND expert_multi_test)
+  # GGUF ColdStore source-span validation (host-only; no model, disk I/O, or GPU required).
+  add_executable(ink_cold_source_test src/inkling2/ink_cold_source_test.cpp)
+  target_include_directories(ink_cold_source_test PRIVATE src/inkling2)
+  target_compile_features(ink_cold_source_test PRIVATE cxx_std_17)
+  add_test(NAME ink_cold_source_test COMMAND ink_cold_source_test)
   set_tests_properties(expert_multi_test PROPERTIES SKIP_RETURN_CODE 77)   # no AVX-512: skipped
 
   # PR #706: the opt-in AVX-2 Q2_0 bit-plane kernel (STRATA_Q2_BITPLANE=1) against the legacy one, bitwise alone/window
