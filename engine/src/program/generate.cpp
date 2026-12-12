@@ -1795,7 +1795,7 @@ void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, int
             }
         }
         if (t->oracle_trace_disabled) {
-            std::fprintf(stderr, "strata generate: Qwen4 Oracle trace stopped (cap, shape, or write failure); partial file retained\\n");
+            std::fprintf(stderr, "strata generate: Qwen4 Oracle trace stopped (cap, shape, or write failure); partial file retained\n");
             std::fclose(t->oracle_trace);
             t->oracle_trace = nullptr;
         }
@@ -11537,19 +11537,19 @@ int main(int argc, char** argv) {
     }
     std::FILE* routing = nullptr;
     const char* oracle_path = std::getenv("STRATA_QWEN4_ORACLE_TRACE");
-    if (oracle_path != nullptr && oracle_path[0] != '\\0') {
+    if (oracle_path != nullptr && oracle_path[0] != '\0') {
         if (o.no_pool) {
-            std::fprintf(stderr, "strata generate: STRATA_QWEN4_ORACLE_TRACE needs the expert pool; drop --no-pool\\n");
+            std::fprintf(stderr, "strata generate: STRATA_QWEN4_ORACLE_TRACE needs the expert pool; drop --no-pool\n");
             return 2;
         }
         drive.oracle_trace = std::fopen(oracle_path, "wb");
         if (drive.oracle_trace == nullptr) {
-            std::fprintf(stderr, "strata generate: cannot write Qwen4 Oracle trace %s\\n", oracle_path);
+            std::fprintf(stderr, "strata generate: cannot write Qwen4 Oracle trace %s\n", oracle_path);
             return 1;
         }
         drive.oracle_trace_n_embd = g.n_embd;
         drive.oracle_trace_n_expert = g.n_expert;
-        std::fprintf(stderr, "strata generate: Qwen4 Oracle trace enabled: %s (cap 64 MiB; one-token linear decode windows only)\\n",
+        std::fprintf(stderr, "strata generate: Qwen4 Oracle trace enabled: %s (cap 64 MiB; one-token linear decode windows only)\n",
                      oracle_path);
     }
     if (!o.dump_routing.empty()) {
@@ -28090,7 +28090,7 @@ int main(int argc, char** argv) {
         std::fflush(drive.oracle_trace);
         std::fclose(drive.oracle_trace);
         drive.oracle_trace = nullptr;
-        std::printf("%-24s %s (%llu records, %llu bytes)\\n", "Qwen4 Oracle trace",
+        std::printf("%-24s %s (%llu records, %llu bytes)\n", "Qwen4 Oracle trace",
                     oracle_path, (unsigned long long) drive.oracle_trace_records,
                     (unsigned long long) drive.oracle_trace_bytes);
     }
