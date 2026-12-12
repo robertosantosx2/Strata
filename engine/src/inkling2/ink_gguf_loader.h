@@ -452,8 +452,10 @@ struct GgufAdapter {
                          InkGgufColdStore::FreeFn free_fn = nullptr) {
         if (!model || layers.empty()) { err = "GGUF source model/layers are not open"; return false; }
         const size_t n_experts = layers.front().gate_scale.size();
-        if (n_experts == 0 || layers.size() > std::numeric_limits<size_t>::max() / n_experts) {
-            err = "GGUF cold-store expert geometry is invalid"; return false;
+        if (n_experts == 0 || layers.size() > std::numeric_limits<size_t>::max() / n_experts ||
+            layers.size() > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+            layers.size() * n_experts > static_cast<size_t>(std::numeric_limits<int>::max())) {
+            err = "GGUF cold-store expert geometry/key range is invalid"; return false;
         }
         for (const auto& layer : layers) {
             if (layer.gate_scale.size() != n_experts ||
