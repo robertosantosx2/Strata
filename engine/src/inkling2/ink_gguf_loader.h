@@ -518,6 +518,8 @@ struct GgufAdapter {
     bool open_into(const std::string& path, ManifestT& m, std::vector<int>& dir_index_of,
                    std::vector<uint16_t>& vram_load_order, std::string& err,
                    bool keep_tokenizer = false, const std::string& explicit_dspark = "") {
+        // Stop any old shard reader before replacing the GgufModel it references.
+        cold_store.reset();
         try {
             model = std::make_unique<strata::GgufModel>(strata::GgufModel::open(path));
         } catch (const std::exception& e) {
