@@ -675,3 +675,19 @@ Required contract before enabling either CPU path:
 This is a release gate, not a performance optimization. Until the evaluator/dispatch status contract and its fault tests exist, GGUF CPU M=1 and verify cold execution must remain disabled. The M>1 CUDA staging path must independently check both `wait_gate_up()` and `wait_down()` before H2D and must also propagate failure rather than staging incomplete bytes.
 
 No runtime behavior was changed by this audit. No compile, CTest, MSI, GPU, parity or performance validation is claimed.
+
+
+## 27. Dispatch-to-GPU aggregation boundary identified
+
+The follow-up source trace identifies why evaluator booleans alone are not enough:
+
+- In the M=1 mapped-doorbell path, `InkHybridEngine`'s master thread unconditionally publishes `h_bell->ack = seq` after worker completion. The current doorbell structure has no per-job failure result. The GPU-side waiter therefore sees completion, not whether a cold expert was evaluated successfully.
+- In the M=2–16 verify path, the caller invokes `run_verify_groups()`, then unconditionally copies `h_v_y` and `h_v_p` to device memory and launches `k_ink_scatter_cpu_pairs`. A failed expert currently has no way to prevent this scatter/aggregation step.
+
+Therefore the status contract must cross the actual CPU/GPU hand-off:
+
+1. M=1 needs an explicit error/status field associated with the ring sequence (or an equivalent synchronized host-side status) that the GPU dispatch checks before consuming CPU outputs. A failed job must prevent the affected inference step from committing; ack alone must not imply successful evaluation.
+2. Verify needs a status result from `run_verify_groups()` that the caller checks before the H2D copies and `k_ink_scatter_cpu_pairs` launch. A failed group must abort/reject the current verify step rather than scatter a zero or partially computed vector.
+3. Status publication must be synchronized with output publication and tied to the same sequence/generation, so a stale failure cannot poison a later dispatch and a later success cannot hide an earlier failed group.
+
+This narrows the implementation task to two concrete aggregation gates. Do not enable the GGUF store until both gates and their injected read-failure tests exist. No code or runtime behavior was changed by this source trace.
