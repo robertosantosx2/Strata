@@ -131,3 +131,54 @@ inline bool validate_ink_cold_source_desc(
 }
 
 } // namespace ink2
+
+// Assemble source slices into the exact GGUF_RAW body layout emitted by
+// InkGgufLoader::read_expert_body(): 32-byte header, gate/up payload, 32-byte
+// aligned down offset, then down payload and tail padding.
+inline bool make_ink_cold_gguf_raw_desc(
+    const InkColdTensorSlice& gate_or_fused,
+    const InkColdTensorSlice* up,
+    const InkColdTensorSlice& down,
+    bool fused_gu,
+    size_t dn_offset,
+    size_t body_bytes,
+    const std::vector<uint64_t>& source_sizes,
+    InkColdSourceDesc& out,
+    std::string* error = nullptr) {
+    auto fail = [&](const char* why) {
+        if (error) *error = why;
+        return false;
+    };
+    constexpr size_t header_bytes = 32;
+    if (body_bytes < header_bytes || gate_or_fused.span.bytes == 0 || down.span.bytes == 0)
+        return fail("empty GGUF_RAW projection");
+    if (fused_gu != (up == nullptr))
+        return fail("fused gate/up slice mismatch");
+    if (gate_or_fused.span.dst_off != header_bytes)
+        return fail("gate/up destination must follow GGUF_RAW header");
+
+    const size_t gu_end = gate_or_fused.span.bytes > (std::numeric_limits<size_t>::max)() - header_bytes
+        ? 0 : header_bytes + gate_or_fused.span.bytes;
+    if (gu_end == 0) return fail("gate/up destination overflow");
+    size_t gu_total = gate_or_fused.span.bytes;
+    if (up) {
+        if (up->span.bytes == 0 || up->span.dst_off != gu_end)
+            return fail("up destination is not contiguous after gate");
+        if (up->span.bytes > (std::numeric_limits<size_t>::max)() - gu_total)
+            return fail("gate/up size overflow");
+        gu_total += up->span.bytes;
+    }
+    if (dn_offset < header_bytes + gu_total || (dn_offset & 31u) != 0)
+        return fail("down offset must be 32-byte aligned after gate/up");
+    if (down.span.dst_off != dn_offset)
+        return fail("down slice destination mismatch");
+
+    InkColdSourceDesc candidate{};
+    candidate.body_bytes = body_bytes;
+    candidate.spans[0] = gate_or_fused.span;
+    if (up) candidate.spans[1] = up->span;
+    candidate.spans[2] = down.span;
+    if (!validate_ink_cold_source_desc(candidate, source_sizes, error)) return false;
+    out = candidate;
+    return true;
+}
