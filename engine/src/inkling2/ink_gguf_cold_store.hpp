@@ -55,13 +55,30 @@ public:
         if (max_expert_bytes == 0 || budget_bytes == 0) {
             err = "InkGgufColdStore: zero expert or ring budget"; return false;
         }
+        bool has_streamable_descriptor = false;
         for (const auto& d : descs) {
-            if (d.body_bytes == 0) continue; // stable key slot reserved for an intentionally resident/repacked expert
+            if (d.body_bytes == 0) {
+                for (const auto& span : d.spans) {
+                    if (span.bytes != 0) { err = "InkGgufColdStore: empty key has non-empty spans"; return false; }
+                }
+                continue; // stable key reserved for an intentionally resident/repacked expert
+            }
+            has_streamable_descriptor = true;
             if (d.body_bytes > max_expert_bytes ||
                 !validate_ink_cold_source_desc(d, source_sizes, &err)) {
                 if (err.empty()) err = "InkGgufColdStore: invalid or oversized descriptor";
                 return false;
             }
+            for (const auto& span : d.spans) {
+                if (span.bytes != 0 && span.dst_off < d.header.size()) {
+                    err = "InkGgufColdStore: payload overlaps the GGUF expert header";
+                    return false;
+                }
+            }
+        }
+        if (!has_streamable_descriptor) {
+            err = "InkGgufColdStore: no streamable GGUF_RAW descriptors";
+            return false;
         }
         constexpr size_t kSlotAlign = 64; // buffered pread: no O_DIRECT sector constraint
         if (max_expert_bytes > std::numeric_limits<size_t>::max() - (kSlotAlign - 1)) {
