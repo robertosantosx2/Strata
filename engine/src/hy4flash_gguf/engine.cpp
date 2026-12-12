@@ -772,7 +772,7 @@ int run_impl(int argc, char** argv) {
     static RouteDump rd{nullptr, 0};
     if (const char* p = std::getenv("HY4_FLASH_ROUTING_DUMP")) {
         rd.f = std::fopen(p, "w");
-        if (rd.f == nullptr) { std::fprintf(stderr, "\nhy4_flash: cannot write %s\n", p); return 2; }
+        if (rd.f == nullptr) { std::fprintf(stderr, "\n\nhy4_flash: cannot write %s\n", p); return 2; }
         fo.on_routing = [](int block, const int32_t* ids, void*) {
             int host[64];
             const int k = 16;
@@ -781,6 +781,83 @@ int run_impl(int argc, char** argv) {
             for (int i = 0; i < k; ++i) std::fprintf(rd.f, " %d", host[i]);
             std::fputc('\n', rd.f);
         };
+    }
+
+    // Bounded, opt-in Qwen4 Oracle dataset. Records are decode-only and deliberately
+    // synchronous: this is an offline diagnostic collector, never a benchmark path.
+    struct OracleDump {
+        std::FILE* f = nullptr;
+        bool header = false, stopped = false;
+        uint64_t bytes = 0, records = 0;
+        const uint64_t max_bytes = 64ULL * 1024ULL * 1024ULL;
+        std::vector<float> features;
+        std::vector<int32_t> ids;
+        ~OracleDump() {
+            if (f != nullptr) {
+                std::fflush(f);
+                std::fclose(f);
+                std::fprintf(stderr, "HY4_ORACLE_TRACE records=%llu bytes=%llu stopped=%d\n",
+                             (unsigned long long)records, (unsigned long long)bytes, stopped ? 1 : 0);
+            }
+        }
+    } oracle_dump;
+    if (const char* p = std::getenv("HY4_FLASH_ORACLE_TRACE")) {
+        oracle_dump.f = std::fopen(p, "wb");
+        if (oracle_dump.f == nullptr) {
+            std::fprintf(stderr, "\n\nhy4_flash: cannot write Oracle trace %s\n", p);
+            return 2;
+        }
+        fo.user = &oracle_dump;
+        fo.on_oracle_trace = [](int block, int position, int n_embd, int n_experts, int top_k,
+                                const float* device_features, const int32_t* device_ids, void* user) {
+            auto& out = *static_cast<OracleDump*>(user);
+            if (out.stopped || n_embd <= 0 || n_experts <= 0 || top_k <= 0) return;
+            const uint64_t record_bytes = 4ULL * sizeof(uint32_t) +
+                (uint64_t)n_embd * sizeof(float) + (uint64_t)top_k * sizeof(int32_t);
+            const uint64_t header_bytes = 8ULL + 5ULL * sizeof(uint32_t);
+            if (out.bytes + (out.header ? 0 : header_bytes) + record_bytes > out.max_bytes) {
+                out.stopped = true;
+                std::fprintf(stderr, "HY4_ORACLE_TRACE limit reached at %llu bytes; capture stopped\n",
+                             (unsigned long long)out.bytes);
+                return;
+            }
+            out.features.resize((std::size_t)n_embd);
+            out.ids.resize((std::size_t)top_k);
+            if (cudaMemcpy(out.features.data(), device_features, (std::size_t)n_embd * sizeof(float),
+                           cudaMemcpyDeviceToHost) != cudaSuccess ||
+                cudaMemcpy(out.ids.data(), device_ids, (std::size_t)top_k * sizeof(int32_t),
+                           cudaMemcpyDeviceToHost) != cudaSuccess) {
+                out.stopped = true;
+                std::fprintf(stderr, "HY4_ORACLE_TRACE device copy failed; capture stopped\n");
+                return;
+            }
+            if (!out.header) {
+                const char magic[8] = {'H','Y','4','O','R','C','L','1'};
+                const uint32_t meta[5] = {1U, 0x01020304U, (uint32_t)n_embd,
+                                          (uint32_t)n_experts, (uint32_t)top_k};
+                if (std::fwrite(magic, 1, sizeof(magic), out.f) != sizeof(magic) ||
+                    std::fwrite(meta, sizeof(uint32_t), 5, out.f) != 5) {
+                    out.stopped = true;
+                    std::fprintf(stderr, "HY4_ORACLE_TRACE header write failed; capture stopped\n");
+                    return;
+                }
+                out.bytes += header_bytes;
+                out.header = true;
+            }
+            const uint32_t record[4] = {(uint32_t)block, (uint32_t)position,
+                                        (uint32_t)n_embd, (uint32_t)top_k};
+            if (std::fwrite(record, sizeof(uint32_t), 4, out.f) != 4 ||
+                std::fwrite(out.features.data(), sizeof(float), out.features.size(), out.f) != out.features.size() ||
+                std::fwrite(out.ids.data(), sizeof(int32_t), out.ids.size(), out.f) != out.ids.size()) {
+                out.stopped = true;
+                std::fprintf(stderr, "HY4_ORACLE_TRACE file write failed; capture stopped\n");
+                return;
+            }
+            out.bytes += record_bytes;
+            ++out.records;
+        };
+        std::fprintf(stderr, "HY4_ORACLE_TRACE enabled path=%s max_bytes=%llu decode_only=1\n",
+                     p, (unsigned long long)oracle_dump.max_bytes);
     }
     if (const char* v = std::getenv("STRATA_POISON_SCRATCH")) fo.poison_scratch = std::atoi(v) != 0;
     fo.cache = &cache;
