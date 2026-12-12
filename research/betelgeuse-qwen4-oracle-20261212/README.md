@@ -201,11 +201,13 @@ Revised predictor baselines for Qwen4:
 3. Betelgeuse-style learned INT8 Oracle trained on Qwen4 taps.
 
 
-## 12. Gate B0 — bounded Qwen4 Oracle trace collector (2026-12-12)
+## 12. Superseded Gate B0 implementation — wrong engine boundary (2026-12-13)
 
-### Implementation
+### Implementation (not valid for the target model)
 
 Branch: `research/betelgeuse-qwen4-trace-collector-20261212`.
+
+**This implementation does not instrument the Qwen4-35B-A3B GSQ-RCO execution path and must not be treated as Gate B0.** It adds the callback to `strata::hy4_flash::run()` / `hy4flash_gguf/forward.cu`, which is selected only for `ModelFamily::Hy4Flash` (`hy_v4_flash`). The target checkpoint is `qwen4exp`, which follows the generic native generation path in `engine/src/program/generate.cpp`. Enabling `STRATA_BUILD_HY4_FLASH=ON` only compiles and links the unrelated Hy4-Flash engine.
 
 - Added `ForwardOptions::on_oracle_trace`, a separate hook from the legacy route dump. It receives the exact normalized FP32 feature tap (`reduced.as<float>()`), exact `LatentMoeTrace` IDs, block, absolute position, `n_embd`, `n_experts` and `top_k`.
 - The hook runs only for `n_tok == 1` in the first version. This deliberately avoids ambiguity in the `[n_embd,n_tok]` / `[top_k,n_tok]` layouts while the dataset contract is established; prompt chunks are not recorded.
@@ -225,7 +227,9 @@ python3 terminal/tools/inspect_hy4_oracle_trace.py "$HOME/logs/qwen4-oracle.bin"
 
 - This is a correctness/data-collection hook, not a throughput path. It synchronizes the CUDA stream and performs D2H copies and file writes for every selected MoE block; enabling it disables async/window/graph fast paths. Never use these runs as performance benchmarks.
 - The initial capture is decode-only (`n_tok == 1`), records each routed block for each token until the 64 MiB cap, and does not yet include model/pack hashes in the binary header. Store those hashes beside the trace in the experiment manifest.
-- No MSI run, CUDA compile, CPU test or binary trace has been produced yet. The code is committed for review; local validation is the next gate.
+- A CUDA build of the Hy4-Flash target succeeded, but that is not a Qwen4 build-path validation.
+- The MSI Qwen4 inference completed with `--spec 2`, but no `qwen4-oracle.bin` was created and no `HY4_ORACLE_TRACE enabled` line appeared. This is consistent with the callback being in the wrong engine, not a filesystem failure.
+- **Gate B0 failed / not reached.** Do not remove the `n_tok == 1` filter or repeat the MSI capture against this implementation.
 
 ### Next gate
 
@@ -233,3 +237,49 @@ python3 terminal/tools/inspect_hy4_oracle_trace.py "$HOME/logs/qwen4-oracle.bin"
 2. Run a short decode capture on the MSI with the exact GSQ-RCO IQ3_XXS model/pack, preserve SHA-256 values in a sidecar manifest, then run the stdlib validator.
 3. Verify that disabling the collector leaves the original output and performance path unchanged; compare a short deterministic generation with and without the environment variable.
 4. Only after a valid trace exists, implement training/held-out splits and the predictor baselines. Do not start host-page prefetch yet.
+
+
+## 13. Correct Qwen4 engine boundary and replacement collector plan (2026-12-13)
+
+### Runtime dispatch confirmed
+
+The target checkpoint reports `general.architecture = qwen4exp`. In the collector branch, `engine/src/program/generate.cpp` dispatches `ModelFamily::Hy4Flash` to `strata::hy4_flash::run()` at the family dispatch block, but does not dispatch `qwen4exp` there. The ordinary Qwen4 native execution continues through the generic generation implementation in the same file. Therefore the prior collector's `HY4_FLASH_ORACLE_TRACE` environment variable is not read during this target run.
+
+Relevant source locations on the collector branch:
+
+- `engine/src/program/generate.cpp`: family dispatch around lines 4020–4035; only `Hy4Flash` calls `strata::hy4_flash::run()`.
+- `engine/src/program/generate.cpp`: `Drive` and `drive_pool()` around lines 1675–1775. `drive_pool()` receives the host FP32 activation pointer (`x_f`), exact routed IDs and weights, embedding width and top-k, then calls the generic `expert_pool_dispatch()`.
+- `drive_pool_multi_impl()` receives the verify-window activation, exact routed IDs, `n_tok`, `k` and layer. It is the relevant generic MoE dispatch hook for speculative decode; it emits one route row per token when the legacy `--dump-routing` stream is active.
+- `Drive::routing` and `--dump-routing` are existing route-only diagnostics. They do not capture the feature vector and must remain backward-compatible.
+
+### Capture contract still to prove
+
+`x_f` is a promising generic feature tap because it is the FP32 activation actually passed to the expert pool, and `ids` are the exact IDs consumed by that pool. However, it is **not automatically equivalent** to the earlier `reduced.as<float>()` tap: its normalization point, stride/layout, and semantic position relative to Qwen4's router must be verified from the producer/call sites before assigning it the Oracle feature contract.
+
+The replacement collector must:
+
+1. Live in the generic Qwen4 native generation path, not `hy4flash_gguf`.
+2. Capture only when an explicit `STRATA_QWEN4_ORACLE_TRACE` path is set; no environment variable means zero added capture work.
+3. Reuse the exact activation and exact IDs at the same dispatch boundary, after confirming activation shape/layout and that the IDs correspond to the same token rows.
+4. Record only verified one-token decode rows initially. For multi-token verify windows, do not serialize row zero and pretend it is a decode step.
+5. Record an actual absolute token position. Do not label a local callback counter as an absolute position.
+6. Use bounded storage, checked writes, a versioned schema and a validator. Preserve the existing `--dump-routing` format untouched.
+7. Keep model/pack hashes in a sidecar manifest; never include prompt text.
+8. Keep capture synchronization and I/O out of throughput measurements. The MSI run is a correctness gate only.
+
+### Required source audit before coding
+
+- Trace the producer of `x_f` into `drive_pool` and `drive_pool_multi_impl`; establish whether it is the router input or the post-router expert activation, whether it is normalized, and whether it is contiguous `[n_embd, n_tok]`.
+- Trace `ids` layout and lifetime for both single-token and multi-token dispatch, including speculative verify windows.
+- Find the exact absolute-position value at the call site and carry it into the collector without a global guess.
+- Confirm `g.n_embd`, `g.n_expert`, and `g.n_expert_used` are the right geometry values for this family and target checkpoint.
+- Ensure all normal and error exits close the trace and emit a final record/byte count.
+
+### Revised status
+
+- [x] Proved the prior collector is attached to the wrong engine for `qwen4exp`.
+- [x] Identified the generic MoE dispatch boundary that receives activation and exact IDs.
+- [ ] Prove activation semantics, layout and absolute position.
+- [ ] Implement the Qwen4-native collector and validator.
+- [ ] Compile the actual generic Qwen4 target and produce a valid MSI trace.
+- [ ] Pass Gate B0 only after the validator accepts a non-empty trace with expected blocks, positions and expert-ID bounds.
