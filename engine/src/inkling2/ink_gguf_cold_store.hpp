@@ -56,7 +56,8 @@ public:
             err = "InkGgufColdStore: zero expert or ring budget"; return false;
         }
         for (const auto& d : descs) {
-            if (d.body_bytes == 0 || d.body_bytes > max_expert_bytes ||
+            if (d.body_bytes == 0) continue; // stable key slot reserved for an intentionally resident/repacked expert
+            if (d.body_bytes > max_expert_bytes ||
                 !validate_ink_cold_source_desc(d, source_sizes, &err)) {
                 if (err.empty()) err = "InkGgufColdStore: invalid or oversized descriptor";
                 return false;
@@ -151,6 +152,7 @@ public:
         out_slot = -1;
         if (!open_ || key < 0 || static_cast<size_t>(key) >= descs_.size()) return nullptr;
         const auto& desc = descs_[static_cast<size_t>(key)];
+        if (desc.body_bytes == 0) return nullptr; // this expert remains on the resident/repack path
         int slot_index = -1;
         {
             std::lock_guard<std::mutex> lock(mu_);
