@@ -1704,7 +1704,7 @@ void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, int
             t->oracle_trace = nullptr;
         }
     }
-    // STRATA_L3_PF: while the GPU runs the next layer's attention, the workers read the next layer's router is likely to
+    // STRATA_L3_PF: while the GPU runs the next layer's attention, the workers read the next layer's router, which is likely to
     // pick from the RAM copy into their caches (a prediction moves no data the plan depends on)
     if (!t->l3_routers.empty() && !t->d.failed && t->d.host_res != nullptr && layer + 1 < (int64_t) t->l3_routers.size()) {
         const int64_t nl = layer + 1;
