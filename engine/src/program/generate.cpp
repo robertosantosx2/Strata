@@ -1603,6 +1603,7 @@ struct Drive {
     int64_t oracle_trace_n_layers = 0;
     int64_t oracle_trace_k = 0;
     bool oracle_trace_header = false;
+    uint32_t oracle_trace_flags = 0;
     bool oracle_trace_window = false;
     bool oracle_trace_tree = false;
     bool oracle_trace_disabled = false;
@@ -1657,7 +1658,7 @@ void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, int
     if (t->oracle_trace != nullptr && !t->oracle_trace_disabled && t->oracle_trace_window &&
         !t->oracle_trace_tree && n_tok == 1 && t->oracle_trace_n_embd > 0 &&
         t->oracle_trace_n_expert > 0 && k > 0 && k <= t->oracle_trace_n_expert) {
-        const uint64_t header_bytes = 8u + 6u * sizeof(uint32_t);
+        const uint64_t header_bytes = 8u + 7u * sizeof(uint32_t);
         const uint64_t record_bytes = 3u * sizeof(uint32_t) + sizeof(uint64_t) +
             (uint64_t) t->oracle_trace_n_embd * sizeof(float) + (uint64_t) k * sizeof(int32_t);
         if (!t->oracle_trace_header) {
@@ -1665,9 +1666,9 @@ void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, int
                 t->oracle_trace_disabled = true;
             } else {
                 const char magic[8] = {'Q','4','O','R','C','L','0','1'};
-                const uint32_t header[6] = {1u, 0x01020304u, (uint32_t) t->oracle_trace_n_embd,
+                const uint32_t header[7] = {1u, 0x01020304u, (uint32_t) t->oracle_trace_n_embd,
                     (uint32_t) t->oracle_trace_n_expert, (uint32_t) k,
-                    (uint32_t) t->oracle_trace_n_layers};
+                    (uint32_t) t->oracle_trace_n_layers, 0u};
                 if (std::fwrite(magic, 1, sizeof magic, t->oracle_trace) != sizeof magic ||
                     std::fwrite(header, sizeof header, 1, t->oracle_trace) != 1) {
                     t->oracle_trace_disabled = true;
@@ -1701,7 +1702,12 @@ void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, int
             }
         }
         if (t->oracle_trace_disabled) {
-            std::fprintf(stderr, "strata generate: Qwen4 Oracle trace stopped (cap, shape, or write failure); partial file retained\n");
+            std::fprintf(stderr, "strata generate: Qwen4 Oracle trace stopped (cap, shape, or write failure); partial file marked incomplete\n");
+            t->oracle_trace_flags = 1u;
+            if (t->oracle_trace_header && std::fseek(t->oracle_trace, (long) (8u + 6u * sizeof(uint32_t)), SEEK_SET) == 0) {
+                (void) std::fwrite(&t->oracle_trace_flags, sizeof t->oracle_trace_flags, 1, t->oracle_trace);
+                (void) std::fflush(t->oracle_trace);
+            }
             std::fclose(t->oracle_trace);
             t->oracle_trace = nullptr;
         }
