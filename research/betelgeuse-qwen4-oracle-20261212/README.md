@@ -161,7 +161,7 @@ Only after A-D pass: compare existing ExpertHeat eviction/admission with a futur
 - `engine/include/strata/hy4flash_gguf/mat.hpp` defines `MatIn` with `q8`, optional `f16`, optional `f32`, `n` and a staging stamp. `MatIn.f32` is null off the GEMM path; it must not be assumed present.
 - In `forward.cu`, `reduced.as<float>()` is the always-available normalized activation passed to `latent_moe`; `f_cur_in` is built from it plus the Q8 image via `mat_staged(...)` and is also passed to `latent_moe`. The initial Oracle feature tap should be `reduced.as<float>()`, not the optional `MatIn.f32` field.
 - `latent_moe` can return `LatentMoeTrace tr` with exact IDs. `ForwardOptions::on_routing` currently runs after `cudaStreamSynchronize(stream)`, so a diagnostic callback can safely copy the activation and `tr.ids` for a small offline sample. It is not suitable for throughput benchmarking.
-- The current callback does not carry `n_tok`, activation pointer, feature width or absolute positions. A new opt-in Oracle trace callback should carry block, token rows, feature width, `reduced.as<float>()`, route IDs, and token-position/generation metadata.
+- The new opt-in `ForwardOptions::on_oracle_trace` callback carries block, absolute token position, feature width, expert count, top-k, `reduced.as<float>()` and exact route IDs. The first implementation intentionally accepts only `n_tok == 1`.
 - For a later asynchronous collector, `reduced` scratch may be reused after the block. Copy the tap to a dedicated bounded device ring on the compute stream, then D2H from that ring on a copy stream; do not let an async D2H read race with scratch reuse.
 
 ### GGUF page-cache path
@@ -176,7 +176,7 @@ Only after A-D pass: compare existing ExpertHeat eviction/admission with a futur
 - [x] Identified the exact Qwen4 feature source (`reduced.as<float>()`, with optional MatIn views) and exact route output (`LatentMoeTrace` IDs).
 - [x] Identified the current synchronization cost of the route callback.
 - [x] Identified the mapped GGUF / `pread_at` ownership and absence of an explicit prefetch API.
-- [ ] Implement a bounded diagnostic trace callback with `n_tok`/position metadata and binary schema; keep it opt-in and separate from the existing route dump.
+- [x] Implement a bounded diagnostic trace callback with absolute position metadata and a versioned binary schema; keep it opt-in and separate from the existing route dump.
 - [ ] Add a CPU-only page-prefetch range test and a cold/warm file-cache benchmark before any live prefetch integration.
 
 
@@ -200,3 +200,36 @@ Revised predictor baselines for Qwen4:
 2. A Qwen4-correct deterministic L+1 router lookahead (raw router logits transformed with sigmoid + selection bias, top-16), if the required host router weights and activation are available.
 3. Betelgeuse-style learned INT8 Oracle trained on Qwen4 taps.
 
+
+## 12. Gate B0 — bounded Qwen4 Oracle trace collector (2026-12-12)
+
+### Implementation
+
+Branch: `research/betelgeuse-qwen4-trace-collector-20261212`.
+
+- Added `ForwardOptions::on_oracle_trace`, a separate hook from the legacy route dump. It receives the exact normalized FP32 feature tap (`reduced.as<float>()`), exact `LatentMoeTrace` IDs, block, absolute position, `n_embd`, `n_experts` and `top_k`.
+- The hook runs only for `n_tok == 1` in the first version. This deliberately avoids ambiguity in the `[n_embd,n_tok]` / `[top_k,n_tok]` layouts while the dataset contract is established; prompt chunks are not recorded.
+- `HY4_FLASH_ORACLE_TRACE=/path/to/trace.bin` enables the collector. Without this variable, the normal inference path has no Oracle trace callback and no new capture work.
+- Capture is capped at 64 MiB per process. The collector stops cleanly at the cap and reports `HY4_ORACLE_TRACE records=... bytes=... stopped=...` on close.
+- The binary format is `HY4ORCL1`, version 1, endian marker, `n_embd`, `n_experts`, `top_k`, followed by records: `block`, absolute `position`, `n_embd`, `top_k`, FP32 feature vector and int32 exact expert IDs. It stores no prompt text.
+- Added `terminal/tools/inspect_hy4_oracle_trace.py` (stdlib only) to validate the file, check shapes/IDs/finite features and summarize positions, blocks and expert frequencies.
+
+### Capture example
+
+```bash
+HY4_FLASH_ORACLE_TRACE="$HOME/logs/qwen4-oracle.bin" <the-existing-hy4_flash-command>
+python3 terminal/tools/inspect_hy4_oracle_trace.py "$HOME/logs/qwen4-oracle.bin"
+```
+
+### Important limitations
+
+- This is a correctness/data-collection hook, not a throughput path. It synchronizes the CUDA stream and performs D2H copies and file writes for every selected MoE block; enabling it disables async/window/graph fast paths. Never use these runs as performance benchmarks.
+- The initial capture is decode-only (`n_tok == 1`), records each routed block for each token until the 64 MiB cap, and does not yet include model/pack hashes in the binary header. Store those hashes beside the trace in the experiment manifest.
+- No MSI run, CUDA compile, CPU test or binary trace has been produced yet. The code is committed for review; local validation is the next gate.
+
+### Next gate
+
+1. Review the collector diff for compile/API correctness and run the Qwen4 CUDA build.
+2. Run a short decode capture on the MSI with the exact GSQ-RCO IQ3_XXS model/pack, preserve SHA-256 values in a sidecar manifest, then run the stdlib validator.
+3. Verify that disabling the collector leaves the original output and performance path unchanged; compare a short deterministic generation with and without the environment variable.
+4. Only after a valid trace exists, implement training/held-out splits and the predictor baselines. Do not start host-page prefetch yet.
