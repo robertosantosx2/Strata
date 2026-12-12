@@ -253,7 +253,7 @@ int main() {
             return fixture.shard(0).pread_at(off, dst, bytes);
         };
         InkGgufColdStore real_store;
-        CHECK(real_store.open({real_desc}, fixture_sizes, 480, 8 * 480, 2, real_reader, runtime_error));
+        CHECK(real_store.open({real_desc}, fixture_sizes, 480, 8 * 512, 2, real_reader, runtime_error));
         int real_slot = -1;
         const uint8_t* real_body = real_store.demand_begin(0, 0, 1, real_slot);
         CHECK(real_body != nullptr && real_store.wait_all(real_slot));
