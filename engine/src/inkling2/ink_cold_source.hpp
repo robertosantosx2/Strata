@@ -36,10 +36,9 @@ struct InkColdTensorSlice {
 
 inline bool ink_cold_source_range_fits(uint64_t off, size_t bytes, uint64_t limit) noexcept;
 
-// Derive one expert's byte slice from GGUF tensor metadata. The caller supplies
-// the loader's already-established per-expert stride; this helper independently
-// verifies that it partitions the complete tensor payload and that the resulting
-// absolute file range remains inside the owning shard.
+// Derive one expert's contiguous byte slice from GGUF tensor metadata. GGUF stores
+// dimension 0 fastest; the final dimension is the expert axis, so the stride is
+// derived from the validated payload and expert count rather than caller input.
 inline bool make_ink_cold_tensor_slice(
     const strata::TensorInfo& tensor,
     uint32_t source_id,
