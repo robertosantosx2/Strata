@@ -59,6 +59,25 @@ int main() {
     fused.spans[2] = {1, 4096, 160, 96};
     CHECK(validate_ink_cold_source_desc(fused, shards, &error));
 
+    // Assemble the loader's exact GGUF_RAW layout from already-derived tensor slices.
+    InkColdTensorSlice gate_slice{{0, 512, 32, 64}, 256};
+    InkColdTensorSlice up_slice{{1, 1024, 96, 64}, 256};
+    InkColdTensorSlice down_slice{{1, 4096, 160, 96}, 384};
+    InkColdSourceDesc assembled{};
+    CHECK(make_ink_cold_gguf_raw_desc(gate_slice, &up_slice, down_slice, false, 160, 256,
+                                      shards, assembled, &error));
+    CHECK(assembled.spans[0].dst_off == 32 && assembled.spans[1].dst_off == 96);
+    CHECK(assembled.spans[2].dst_off == 160);
+
+    InkColdTensorSlice fused_slice{{0, 512, 32, 128}, 512};
+    down_slice.span.dst_off = 224;
+    CHECK(make_ink_cold_gguf_raw_desc(fused_slice, nullptr, down_slice, true, 224, 320,
+                                      shards, assembled, &error));
+    CHECK(assembled.spans[0].bytes == 128 && assembled.spans[1].bytes == 0);
+    CHECK(!make_ink_cold_gguf_raw_desc(gate_slice, nullptr, down_slice, false, 224, 320,
+                                       shards, assembled, &error));
+    CHECK(error == "fused gate/up slice mismatch");
+
     auto invalid = separate;
     invalid.spans[2].source_id = 2;
     CHECK(!validate_ink_cold_source_desc(invalid, shards, &error));
