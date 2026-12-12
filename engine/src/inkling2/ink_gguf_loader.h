@@ -24,6 +24,7 @@
 
 #include "ink_batch.h"
 #include "ink_safetensors_loader.h"
+#include "ink_cold_source.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/artifact/strata_reader.hpp"
 #include "strata/core/ink_dspark_layout.hpp"
@@ -354,6 +355,61 @@ struct GgufAdapter {
         if (!ti) { ti_out = nullptr; return nullptr; }
         ti_out = ti;
         return gm.shard(s).tensor_data(*ti);
+    }
+
+    // Build a source descriptor from the exact GGUF tensors retained by this adapter.
+    // This is metadata-only: it does not change the resident loader path or start I/O.
+    bool make_cold_source_desc(int layer, size_t expert_index, size_t expected_experts,
+                               InkColdSourceDesc& out, std::string& err) const {
+        auto fail = [&](const std::string& why) { err = why; return false; };
+        if (!model) return fail("GGUF source model is not open");
+        if (layer < 0 || static_cast<size_t>(layer) >= layers.size())
+            return fail("GGUF cold-source layer out of range");
+        const auto& lm = layers[static_cast<size_t>(layer)];
+        if (lm.is_nvfp4_to_sf4)
+            return fail("NVFP4-to-SF4 repack is not eligible for raw GGUF streaming");
+        if (expected_experts == 0 || expert_index >= expected_experts)
+            return fail("GGUF cold-source expert index out of range");
+
+        std::vector<uint64_t> source_sizes;
+        source_sizes.reserve(model->size());
+        for (size_t si = 0; si < model->size(); ++si)
+            source_sizes.push_back(model->shard(si).file_size());
+
+        const std::string prefix = "blk." + std::to_string(layer) + ".";
+        const std::string gu_name = prefix + (lm.is_fused_gu ? "ffn_gate_up_exps.weight" : "ffn_gate_exps.weight");
+        const std::string up_name = prefix + "ffn_up_exps.weight";
+        const std::string dn_name = prefix + "ffn_down_exps.weight";
+        const strata::TensorInfo* gu = model->find(gu_name);
+        const strata::TensorInfo* up = lm.is_fused_gu ? nullptr : model->find(up_name);
+        const strata::TensorInfo* dn = model->find(dn_name);
+        if (!gu || (!lm.is_fused_gu && !up) || !dn)
+            return fail("GGUF cold-source projection tensor missing");
+
+        InkColdTensorSlice gu_slice{}, up_slice{}, dn_slice{};
+        if (!make_ink_cold_tensor_slice(*model, *gu, expert_index, expected_experts, 32, gu_slice, &err))
+            return false;
+        if (gu_slice.span.bytes != lm.gu_stride)
+            return fail("GGUF gate/up stride disagrees with loader metadata");
+        if (up) {
+            if (!make_ink_cold_tensor_slice(*model, *up, expert_index, expected_experts,
+                                            32 + lm.gu_stride, up_slice, &err))
+                return false;
+            if (up_slice.span.bytes != lm.up_stride)
+                return fail("GGUF up stride disagrees with loader metadata");
+        }
+        if (!make_ink_cold_tensor_slice(*model, *dn, expert_index, expected_experts,
+                                        lm.dn_offset, dn_slice, &err))
+            return false;
+        if (dn_slice.span.bytes != lm.dn_stride)
+            return fail("GGUF down stride disagrees with loader metadata");
+
+        if (!make_ink_cold_gguf_raw_desc(gu_slice, up ? &up_slice : nullptr, dn_slice,
+                                         lm.is_fused_gu, lm.dn_offset, lm.body_bytes,
+                                         source_sizes, out, &err))
+            return false;
+        err.clear();
+        return true;
     }
 
     bool read_tensor_f32(const strata::GgufModel& gm, const std::string& name, std::vector<float>& out, std::string& err) const {
