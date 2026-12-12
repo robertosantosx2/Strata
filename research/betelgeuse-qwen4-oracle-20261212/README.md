@@ -179,3 +179,24 @@ Only after A-D pass: compare existing ExpertHeat eviction/admission with a futur
 - [ ] Implement a bounded diagnostic trace callback and binary schema; keep it opt-in and separate from the existing route dump.
 - [ ] Add a CPU-only page-prefetch range test and a cold/warm file-cache benchmark before any live prefetch integration.
 
+
+## 11. Existing generic STRATA prefetch subsystem — reuse, do not duplicate
+
+The same Qwen4 branch also contains a mature generic path in `engine/include/strata/core/expert_source.hpp` and `engine/src/core/expert_source.cpp`. It is not called by `hy4flash_gguf/forward.cu` or `hy4flash_gguf/engine.cpp` (no `RouterLookahead`, `warm_scored` or `ExpertSource` call sites were found in that Qwen4 path), but it provides a strong implementation reference:
+
+- `RouterLookahead` runs on a worker thread. It applies the next layer's BF16 router matrix to the current layer's host activation using `bf16_rows_dot_multi` (AVX2, AVX1 fallback), predicts top-k and can look 1–4 layers ahead. It is deterministic router lookahead, not a learned Oracle.
+- Its current confidence is rank-derived: `(k-rank)/k`, halved for each additional layer. `stats_score()` compares predictions with exact nonresident route IDs and can track top-k, top-k+4 and top-k+10.
+- `ExpertSource::warm_scored()` carries per-expert confidence and `ahead`; `FileExpertSource::warm_scored()` applies queue-pressure confidence admission, a per-window speculative byte budget, deduplication and a layer-clock deadline.
+- `FileExpertSource::warm()` uses OS page warming (`madvise(MADV_WILLNEED)` on Linux / PrefetchVirtualMemory on Windows). The scheduled I/O path also supports background reads, late drops and counters: `pf_bytes`, `pf_used_bytes`, `pf_late`, `pf_rej_conf`, `pf_rej_budget`, `pf_budget_bytes`, `crit_us`.
+- The generic source can optionally stage predicted experts into `ForesightSwap`, but Qwen4's `ExpertSlices` has a separate owner and staging lifetime.
+
+Compatibility boundary:
+- The generic RouterLookahead currently ranks raw BF16 dot-product logits. Qwen4 uses sigmoid gate scores plus `exp_probs_b.bias` selection bias before top-16; applying the generic predictor unchanged would not reproduce Qwen4's exact selection.
+- `FileExpertSource` is based on the generic CPU expert layout. Its direct compatibility with Qwen4's `ffn_routed_up/down` latent expert tensors is not established.
+- Qwen4 `hy4flash_gguf` does not call this generic predictor/source. Reuse its queue policy, confidence/deadline/budget semantics and metrics, but add an adapter or narrow shared abstraction for `ExpertSlices`; do not create a second scheduler or cache.
+
+Revised predictor baselines for Qwen4:
+1. ExpertHeat/profile only (current admission baseline).
+2. A Qwen4-correct deterministic L+1 router lookahead (raw router logits transformed with sigmoid + selection bias, top-16), if the required host router weights and activation are available.
+3. Betelgeuse-style learned INT8 Oracle trained on Qwen4 taps.
+
