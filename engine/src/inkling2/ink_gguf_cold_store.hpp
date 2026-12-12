@@ -118,6 +118,8 @@ public:
         return true;
     }
 
+    // Call only after all consumers have unpinned their slots. stop() joins every reader
+    // before releasing the callback (and therefore before the caller may destroy its model).
     void close() {
         sched_.stop(); // join readers before releasing the callback, model, or ring
         {
@@ -261,10 +263,16 @@ private:
         return best;
     }
     void fail_slot(int key, int index) {
+        if (auto* state = sched_.slot_state(index)) {
+            state->proj_ready[0].store(strata::core::kProjError, std::memory_order_release);
+            state->proj_ready[1].store(strata::core::kProjError, std::memory_order_release);
+            state->proj_ready[2].store(strata::core::kProjError, std::memory_order_release);
+        }
         std::lock_guard<std::mutex> lock(mu_);
         auto& slot = slots_[static_cast<size_t>(index)];
         if (slot.key == key) { where_.erase(key); slot.key = -1; }
         if (slot.io_active > 0) --slot.io_active;
+        if (slot.pin > 0) --slot.pin; // this caller returns no pointer to unpin
     }
 
     bool open_ = false;
