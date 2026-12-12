@@ -159,6 +159,7 @@ int main() {
     CHECK(std::memcmp(body_a + 32, source_data[0].data() + 10, 16) == 0);
     CHECK(std::memcmp(body_a + 48, source_data[1].data() + 20, 16) == 0);
     CHECK(std::memcmp(body_a + 64, source_data[1].data() + 50, 16) == 0);
+    for (size_t i = 80; i < runtime_desc.body_bytes; ++i) CHECK(body_a[i] == 0);
     CHECK(read_calls.load(std::memory_order_relaxed) == 3);
     runtime_store.unpin_slot(slot_a);
     runtime_store.unpin_slot(slot_b);
