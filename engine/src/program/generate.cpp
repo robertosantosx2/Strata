@@ -1593,6 +1593,7 @@ struct Drive {
     std::FILE* routing = nullptr;
     // Qwen4 Oracle trace: only the main linear generate() verifier window may enable capture.
     std::FILE* oracle_trace = nullptr;
+    std::string oracle_trace_path;
     uint64_t oracle_trace_bytes = 0;
     uint64_t oracle_trace_records = 0;
     uint64_t oracle_trace_cap = 64ull * 1024ull * 1024ull;
@@ -10531,21 +10532,24 @@ int main(int argc, char** argv) {
         strata::core::stage_timing_name(15, "  gdn: out gemv");
     }
     std::FILE* routing = nullptr;
-    const char* oracle_path = std::getenv("STRATA_QWEN4_ORACLE_TRACE");
-    if (oracle_path != nullptr && oracle_path[0] != '\0') {
-        if (o.no_pool) {
-            std::fprintf(stderr, "strata generate: STRATA_QWEN4_ORACLE_TRACE needs the expert pool; drop --no-pool\n");
-            return 2;
+    {
+        const char* oracle_path = std::getenv("STRATA_QWEN4_ORACLE_TRACE");
+        if (oracle_path != nullptr && oracle_path[0] != '\0') {
+            if (o.no_pool) {
+                std::fprintf(stderr, "strata generate: STRATA_QWEN4_ORACLE_TRACE needs the expert pool; drop --no-pool\n");
+                return 2;
+            }
+            drive.oracle_trace = std::fopen(oracle_path, "wb");
+            if (drive.oracle_trace == nullptr) {
+                std::fprintf(stderr, "strata generate: cannot write Qwen4 Oracle trace %s\n", oracle_path);
+                return 1;
+            }
+            drive.oracle_trace_path = oracle_path;
+            drive.oracle_trace_n_embd = g.n_embd;
+            drive.oracle_trace_n_expert = g.n_expert;
+            std::fprintf(stderr, "strata generate: Qwen4 Oracle trace enabled: %s (cap 64 MiB; one-token linear decode windows only)\n",
+                         oracle_path);
         }
-        drive.oracle_trace = std::fopen(oracle_path, "wb");
-        if (drive.oracle_trace == nullptr) {
-            std::fprintf(stderr, "strata generate: cannot write Qwen4 Oracle trace %s\n", oracle_path);
-            return 1;
-        }
-        drive.oracle_trace_n_embd = g.n_embd;
-        drive.oracle_trace_n_expert = g.n_expert;
-        std::fprintf(stderr, "strata generate: Qwen4 Oracle trace enabled: %s (cap 64 MiB; one-token linear decode windows only)\n",
-                     oracle_path);
     }
     if (!o.dump_routing.empty()) {
         if (o.no_pool) {
@@ -25487,7 +25491,7 @@ int main(int argc, char** argv) {
         std::fclose(drive.oracle_trace);
         drive.oracle_trace = nullptr;
         std::printf("%-24s %s (%llu records, %llu bytes)\n", "Qwen4 Oracle trace",
-                    oracle_path, (unsigned long long) drive.oracle_trace_records,
+                    drive.oracle_trace_path.c_str(), (unsigned long long) drive.oracle_trace_records,
                     (unsigned long long) drive.oracle_trace_bytes);
     }
     if (routing != nullptr) {
