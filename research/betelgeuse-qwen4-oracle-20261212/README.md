@@ -279,7 +279,49 @@ The replacement collector must:
 
 - [x] Proved the prior collector is attached to the wrong engine for `qwen4exp`.
 - [x] Identified the generic MoE dispatch boundary that receives activation and exact IDs.
-- [ ] Prove activation semantics, layout and absolute position.
+- [x] Prove activation semantics, layout and absolute position at the generic verifier/CPU-pool boundary.
 - [ ] Implement the Qwen4-native collector and validator.
 - [ ] Compile the actual generic Qwen4 target and produce a valid MSI trace.
 - [ ] Pass Gate B0 only after the validator accepts a non-empty trace with expected blocks, positions and expert-ID bounds.
+
+
+## 14. Generic Qwen4 source audit — feature and position contract (2026-12-13)
+
+The producer/copy/consumer chain is now traced on this branch. This closes the source-audit prerequisite for implementing the replacement collector; it does **not** validate a trace or pass Gate B0.
+
+### Exact feature tap: the router input
+
+The generic verifier's PoolMultiFn contract in engine/include/strata/core/verify.hpp defines x_f as a row-major (n_tok, n_embd) FP32 matrix and ids as (n_tok, k).
+
+In engine/src/core/verify.cpp:
+
+- fused_gr_read_multi(...) writes each row's hyper-connection-mixed activation to mixed_. The adjacent source comment explicitly describes this as the layer's hyper-connection mix plus per-stream normalization.
+- The router projection later consumes that same mixed_ buffer as input to ffn_gate_inp.weight; the top-k operation writes the exact selected IDs to ids_.
+- The CPU-pool handoff publishes xm = mixed_ + tb * N, ids_ + tb * K and weights through the doorbell. The verifier then invokes the callback with h_x_ + tb * n_embd and h_ids_ + tb * k.
+- Therefore the generic callback's x_f is the FP32 router input / routed-expert input activation after the hyper-connection read and its normalization, not an output of the router and not an expert intermediate. It is the correct generic Qwen4 feature boundary to evaluate for Oracle training. It is **not** the Hy4-Flash reduced.as<float>() tensor; the two engine paths must not be conflated.
+
+The callback receives a host copy in row-major [n_tok, n_embd] order, and the IDs in row-major [n_tok, k] order. The callback is called after the layer doorbell has rung, so these are the exact activation rows and exact route IDs used for the CPU expert dispatch. The existing dispatch wrapper passes the same pointers to expert_pool_dispatch_multi().
+
+### Absolute position and capture eligibility
+
+- The generic generation loop initializes p from spec_pos, which is the absolute position established by the preceding prompt/decode loop. The principal linear decode call passes this p as pos0 to ver.run(T, window.data(), p, ...); after commit, p advances by a + 1 accepted tokens. Thus p is the absolute position of row zero in that verifier window.
+- The PoolMultiFn callback does not receive pos0. The collector must carry the current window's p through the per-request Drive state before calling ver.run. For an eligible one-row window, the record position is exactly p; do not derive it from a callback counter.
+- Important: the callback's n_tok is the number of rows in the current verifier group (gte[grp] - gtb[grp]), not necessarily the complete window width T. A group can contain one row even when the full speculative window contains multiple rows. Therefore **checking only n_tok == 1 is insufficient**. Eligibility must also require the complete verifier window T == 1, and the ordinary linear ver.run path (not run_tree). This preserves the intended one-token decode dataset and avoids accidentally recording one row from a multi-token speculative window.
+- For future multi-token support, the callback's first row corresponds to pos0 + tb; the current one-token-only collector should avoid this more general mapping and accept only T == 1.
+
+### Implementation implications
+
+1. Add request-local trace state to Drive: enabled writer, current absolute pos0, full verifier-window width, and an explicit linear-vs-tree eligibility flag. Set it immediately around the main decode ver.run call and clear it on every exit/round transition.
+2. In drive_pool_multi_impl, capture only when the environment path is enabled, the full window width is exactly one, the round is linear, and the callback row count is exactly one. Record the layer, absolute position, geometry, feature vector and exact IDs.
+3. Do not capture through the prompt read_windows path, warm-up graphs, server path, batch-slot APIs or tree verification by accident. The first implementation should be narrowly scoped to the main generate decode loop.
+4. Keep capture bounded and opt-in. Because x_f is already host-side at this callback boundary, no extra CUDA synchronization or device-to-host activation copy is needed here; the file write still adds CPU/I/O overhead and remains diagnostic-only.
+5. Keep --dump-routing unchanged. The new format must validate shape, finite FP32 features, expert-ID bounds, monotonic/valid positions, record count and truncation/cap status. Preserve model and pack SHA-256 values in a sidecar manifest.
+
+### Gate A2 status
+
+- [x] Proved the activation producer and its semantic relation to the Qwen4 router.
+- [x] Proved the host-side row-major activation and exact-ID layout at the callback.
+- [x] Proved the absolute window position is available as p at the main decode call site.
+- [x] Identified the multi-token grouping trap: n_tok == 1 alone does not prove T == 1.
+- [ ] Implement the narrow main-generate-path collector and validator.
+- [ ] Compile the actual generic Qwen4 target and produce/validate a non-empty MSI trace.
