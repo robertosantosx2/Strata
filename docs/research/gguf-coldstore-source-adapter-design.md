@@ -700,3 +700,46 @@ The current `InkMappedDoorbell` layout contains `ring` and `ack`, followed by jo
 A safe M=1 implementation must version/extend the host-device handshake (or provide an equivalent sequence-scoped status buffer) and make `k_ink_doorbell_wait_collect()` avoid consuming CPU outputs when the matching sequence failed. The status must be published before the matching ack with system-scope ordering, and the graph's subsequent aggregation/commit path must observe the failure rather than treating an omitted CPU vector as a valid zero. Preserve the existing ABI/layout for configurations that do not enable GGUF cold reads; do not silently repurpose padding without checking alignment, ABI and graph capture assumptions.
 
 No ABI or kernel change was made. This is a source-level finding only.
+
+
+## 29. Sequence-scoped M=1 failure protocol and ABI constraints
+
+The current doorbell layout is cache-line separated: `ring` and `ack` each occupy their own 64-byte region, followed by job metadata and the input/output vectors. The GPU ring kernel publishes one monotonically increasing sequence; the CPU master snapshots the jobs, workers compute the outputs, and the master publishes the matching acknowledgement. The GPU collect kernel waits only for that acknowledgement.
+
+A safe failure extension must preserve the existing success path and make the result unambiguous for the exact sequence:
+
+- Add an explicit protocol version and sequence-scoped status storage. Do not repurpose `pad0`, `pad1` or `pad2` until layout, alignment, all host/device offsets, and graph-capture compatibility have been audited. Prefer named fields with compile-time offset/size assertions.
+- The host master initializes every active job status to a non-success sentinel for the newly observed sequence before dispatching workers. Each worker writes exactly one terminal status for its job after evaluator completion. The master waits for all workers, aggregates the statuses, publishes the completed status sequence with release/system ordering, then publishes `ack`.
+- The GPU waiter must require both `ack == seq` and `status_seq == seq`. A stale status from a previous decode step must never be accepted. A failed job must not be copied into `y_pair`.
+- A per-job status is useful for diagnostics, but the inference step needs an aggregate failure bit as well. If any routed cold expert fails, the current step is invalid; silently omitting that expert changes the MoE result and is not a valid recovery policy.
+- The graph path therefore needs a device-visible step-error latch that survives through the relevant downstream graph nodes, plus a host-visible check at the next existing synchronization/response-commit boundary. The caller must reject the generated step before exposing its token/output. Merely writing zero or NaN into one `y_pair` slot is not a correctness contract.
+- Reset the latch only when a new step generation is safely established. Tie it to the same sequence/generation as the doorbell so a late worker cannot set or clear the status of a later step.
+
+The current ring kernel has a no-job fast path that writes `cur_seq = 0` and returns without ringing the CPU. That path must remain a successful no-op and must not inherit a stale failure bit. The status protocol must distinguish “no CPU jobs this step” from “CPU jobs completed with failure”.
+
+Required compile-time checks include the offsets and alignment of `ring`, `ack`, status fields, job arrays, `x` and `y`, plus the total structure size. The CUDA graph must be recaptured/revalidated if the ABI or kernel arguments change.
+
+## 30. Verify M=2–16 failure protocol
+
+The grouped verify path has a simpler host-side gate than M=1, but it still must fail the whole verify step rather than scatter a partial result:
+
+1. Change `eval_verify_group()` and `run_verify_groups()` to return an explicit status. Each group reports failure for demand acquisition, gate/up readiness, evaluator failure, or down readiness.
+2. Worker threads must publish group status before incrementing their completion counter. The master combines all group results only after every worker has completed. Use an atomic failure latch or per-group result array with release/acquire ordering; do not rely on a plain shared `bool` written concurrently.
+3. The caller checks the returned status before either `cudaMemcpyAsync(hyb.d_v_y...)` / `cudaMemcpyAsync(hyb.d_v_p...)` or `k_ink_scatter_cpu_pairs`. On failure, it must abort the current verify operation and propagate the failure to the enclosing inference step.
+4. The row-sharded verify optimization currently requires resident SF4/MX8 bodies and is not the GGUF cold path. Keep it excluded from this first GGUF integration; do not add a second, partially implemented status protocol to that optimization.
+5. The successful path must preserve the existing order and data layout of `h_v_y`, `h_v_p`, the H2D copies and scatter kernel.
+
+For CPU evaluation, use a status-returning callback for the delayed down projection. A `false` result must return before any down bytes are consumed. The evaluator's output is not valid until both gate/up and down are ready and the full expert calculation completes. Prefer an explicit result type (for example, an enum distinguishing success, read failure and invalid metadata) over a boolean if it can be propagated without broad unrelated API churn.
+
+## 31. First safe implementation order
+
+The source audit supports this order; it deliberately avoids enabling the GGUF store prematurely:
+
+1. Add a small, host-only status contract and tests for success, each projection failure, stale sequence rejection, no-job sequence, and concurrent group failure aggregation.
+2. Convert the GGUF_RAW host evaluator and its single-/multi-token wrappers to return status; make the down-wait callback observable. Keep existing resident callers source-compatible or update every caller in one isolated change.
+3. Add status aggregation to `eval_verify_group()` / `run_verify_groups()`; gate the H2D and scatter operations on success.
+4. Add the M=1 sequence-scoped doorbell status fields and matching GPU collect behavior. Add explicit ABI assertions and ensure the enclosing inference step checks the device error latch before committing output.
+5. Add fault injection at the source-reader boundary for gate, up and down independently, plus demand failure and retry. Exercise both M=1 and grouped verify.
+6. Only after these pass, add the GGUF store as an optional consumer while keeping native `.strata` behavior unchanged. M>1 CUDA staging remains a separate path and must reject failed reads before H2D; it must not stage partial bodies.
+
+This work is a correctness prerequisite, not a performance feature. No runtime source was changed in this document update. No build, CTest, CI, MSI, GPU or performance result is claimed.
