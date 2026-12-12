@@ -1591,6 +1591,20 @@ struct Drive {
     /// needs no locking.  `d.layers` is the CURRENT layer on entry (the adapter increments it as it walks the
     /// blob), which is why the layer index comes from there rather than from a counter of our own.
     std::FILE* routing = nullptr;
+    // Qwen4 Oracle trace: only the main linear generate() verifier window may enable capture.
+    std::FILE* oracle_trace = nullptr;
+    uint64_t oracle_trace_bytes = 0;
+    uint64_t oracle_trace_records = 0;
+    uint64_t oracle_trace_cap = 64ull * 1024ull * 1024ull;
+    int64_t oracle_trace_pos = -1;
+    int64_t oracle_trace_n_embd = 0;
+    int64_t oracle_trace_n_expert = 0;
+    int64_t oracle_trace_k = 0;
+    bool oracle_trace_header = false;
+    bool oracle_trace_window = false;
+    bool oracle_trace_tree = false;
+    bool oracle_trace_disabled = false;
+    ~Drive() { if (oracle_trace != nullptr) std::fclose(oracle_trace); }
     /// STRATA_L3_PF: every layer's router (BF16) and the RAM copy the pool's prefetch of the next layer reads; empty = off
     std::vector<std::vector<uint16_t>> l3_routers;
     strata::core::FileExpertSource* l3_src = nullptr;
@@ -1636,7 +1650,61 @@ void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, int
     strata::core::expert_pool_dispatch_multi(t->d, x_f, ids, n_tok, k, out, arithmetic);
     t->cpu_ms += std::chrono::duration<double, std::milli>(Clock::now() - a).count();
     ++t->calls;
-    // STRATA_L3_PF: while the GPU runs the next layer's attention, the workers read the experts its router is likely to
+    // Qwen4 Oracle: one record per layer for a genuine one-token linear decode window.
+    // The feature is the host FP32 router input and ids are the exact top-k selected by that router.
+    if (t->oracle_trace != nullptr && !t->oracle_trace_disabled && t->oracle_trace_window &&
+        !t->oracle_trace_tree && n_tok == 1 && t->oracle_trace_n_embd > 0 &&
+        t->oracle_trace_n_expert > 0 && k > 0 && k <= t->oracle_trace_n_expert) {
+        const uint64_t header_bytes = 8u + 6u * sizeof(uint32_t);
+        const uint64_t record_bytes = 3u * sizeof(uint32_t) + sizeof(uint64_t) +
+            (uint64_t) t->oracle_trace_n_embd * sizeof(float) + (uint64_t) k * sizeof(int32_t);
+        if (!t->oracle_trace_header) {
+            if (header_bytes + record_bytes > t->oracle_trace_cap) {
+                t->oracle_trace_disabled = true;
+            } else {
+                const char magic[8] = {'Q','4','O','R','C','L','0','1'};
+                const uint32_t header[6] = {1u, 0x01020304u, (uint32_t) t->oracle_trace_n_embd,
+                    (uint32_t) t->oracle_trace_n_expert, (uint32_t) k,
+                    (uint32_t) strata::core::kCompiledGeometry.n_layers};
+                if (std::fwrite(magic, 1, sizeof magic, t->oracle_trace) != sizeof magic ||
+                    std::fwrite(header, sizeof header, 1, t->oracle_trace) != 1) {
+                    t->oracle_trace_disabled = true;
+                } else {
+                    t->oracle_trace_bytes = header_bytes;
+                    t->oracle_trace_header = true;
+                    t->oracle_trace_k = k;
+                }
+            }
+        }
+        if (!t->oracle_trace_disabled && t->oracle_trace_header) {
+            const uint32_t layer_u = (uint32_t) layer;
+            const uint64_t pos_u = (uint64_t) t->oracle_trace_pos;
+            const uint32_t embd_u = (uint32_t) t->oracle_trace_n_embd;
+            const uint32_t k_u = (uint32_t) k;
+            const bool shape_ok = layer >= 0 && layer < strata::core::kCompiledGeometry.n_layers &&
+                k == t->oracle_trace_k && t->oracle_trace_pos >= 0;
+            if (!shape_ok || record_bytes > t->oracle_trace_cap - t->oracle_trace_bytes) {
+                t->oracle_trace_disabled = true;
+            } else if (std::fwrite(&layer_u, sizeof layer_u, 1, t->oracle_trace) != 1 ||
+                       std::fwrite(&pos_u, sizeof pos_u, 1, t->oracle_trace) != 1 ||
+                       std::fwrite(&embd_u, sizeof embd_u, 1, t->oracle_trace) != 1 ||
+                       std::fwrite(&k_u, sizeof k_u, 1, t->oracle_trace) != 1 ||
+                       std::fwrite(x_f, sizeof(float), (size_t) t->oracle_trace_n_embd, t->oracle_trace) !=
+                           (size_t) t->oracle_trace_n_embd ||
+                       std::fwrite(ids, sizeof(int32_t), (size_t) k, t->oracle_trace) != (size_t) k) {
+                t->oracle_trace_disabled = true;
+            } else {
+                t->oracle_trace_bytes += record_bytes;
+                ++t->oracle_trace_records;
+            }
+        }
+        if (t->oracle_trace_disabled) {
+            std::fprintf(stderr, "strata generate: Qwen4 Oracle trace stopped (cap, shape, or write failure); partial file retained\n");
+            std::fclose(t->oracle_trace);
+            t->oracle_trace = nullptr;
+        }
+    }
+    // STRATA_L3_PF: while the GPU runs the next layer's attention, the workers read the next layer's router is likely to
     // pick from the RAM copy into their caches (a prediction moves no data the plan depends on)
     if (!t->l3_routers.empty() && !t->d.failed && t->d.host_res != nullptr && layer + 1 < (int64_t) t->l3_routers.size()) {
         const int64_t nl = layer + 1;
@@ -10463,6 +10531,22 @@ int main(int argc, char** argv) {
         strata::core::stage_timing_name(15, "  gdn: out gemv");
     }
     std::FILE* routing = nullptr;
+    const char* oracle_path = std::getenv("STRATA_QWEN4_ORACLE_TRACE");
+    if (oracle_path != nullptr && oracle_path[0] != '\0') {
+        if (o.no_pool) {
+            std::fprintf(stderr, "strata generate: STRATA_QWEN4_ORACLE_TRACE needs the expert pool; drop --no-pool\n");
+            return 2;
+        }
+        drive.oracle_trace = std::fopen(oracle_path, "wb");
+        if (drive.oracle_trace == nullptr) {
+            std::fprintf(stderr, "strata generate: cannot write Qwen4 Oracle trace %s\n", oracle_path);
+            return 1;
+        }
+        drive.oracle_trace_n_embd = g.n_embd;
+        drive.oracle_trace_n_expert = g.n_expert;
+        std::fprintf(stderr, "strata generate: Qwen4 Oracle trace enabled: %s (cap 64 MiB; one-token linear decode windows only)\n",
+                     oracle_path);
+    }
     if (!o.dump_routing.empty()) {
         if (o.no_pool) {
             std::fprintf(stderr, "strata generate: --dump-routing needs the expert pool; the routed ids reach "
@@ -25127,7 +25211,13 @@ int main(int argc, char** argv) {
             else if (strata::spec::mtp_q_applies(use_mtp, spec_uses_df2, use_mtp && mtp.prob(), from_sfx, first_window, T_mtp) && o.spec_corrupt <= 0)
                 ver.set_spec_q(mtp.spec_q(), T_mtp - 1);
             const auto decode_pool_fn = use_mtp && mtp.prob() ? &drive_pool_multi_invariant : &drive_pool_multi;
-            if (!ver.run(T, window.data(), p, decode_pool_fn, &drive, outv.data(), err)) {
+            // n_tok is only a verifier-group row count; the full linear window must also be one token.
+            drive.oracle_trace_window = (T == 1);
+            drive.oracle_trace_tree = false;
+            drive.oracle_trace_pos = p;
+            const bool oracle_run_ok = ver.run(T, window.data(), p, decode_pool_fn, &drive, outv.data(), err);
+            drive.oracle_trace_window = false;
+            if (!oracle_run_ok) {
                 // The graph of a window size is captured the first time it is used, and the draft source took VRAM: when the capture runs
                 // out of memory the window gets one row narrower (the widths below it are already captured) instead of the run failing.
                 if (T > 2 && !first_window && !gated_proposal && err.find("out of memory") != std::string::npos) {
@@ -25391,6 +25481,14 @@ int main(int argc, char** argv) {
         cudaFreeHost(half_stage);
         std::printf("%-24s %s (%lld layers x %llu per position)\n", "halves dumped", o.dump_halves.c_str(),
                     (long long) g.n_layers, (unsigned long long) half_stride);
+    }
+    if (drive.oracle_trace != nullptr) {
+        std::fflush(drive.oracle_trace);
+        std::fclose(drive.oracle_trace);
+        drive.oracle_trace = nullptr;
+        std::printf("%-24s %s (%llu records, %llu bytes)\n", "Qwen4 Oracle trace",
+                    oracle_path, (unsigned long long) drive.oracle_trace_records,
+                    (unsigned long long) drive.oracle_trace_bytes);
     }
     if (routing != nullptr) {
         std::fclose(routing);
