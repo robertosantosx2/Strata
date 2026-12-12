@@ -23,7 +23,7 @@ int main() {
     tensor.type = 12;
     tensor.offset = 128;
     InkColdTensorSlice slice{};
-    CHECK(make_ink_cold_tensor_slice(tensor, 1, 256, 8192, 2, 4, 288, 32, slice, &error));
+    CHECK(make_ink_cold_tensor_slice(tensor, 1, 256, 8192, 2, 4, 32, slice, &error));
     CHECK(slice.span.source_id == 1);
     CHECK(slice.span.source_off == 256 + 128 + 576);
     CHECK(slice.span.dst_off == 32);
@@ -32,16 +32,16 @@ int main() {
 
     auto bad_tensor = tensor;
     bad_tensor.type = 9999;
-    CHECK(!make_ink_cold_tensor_slice(bad_tensor, 0, 0, 8192, 0, 4, 288, 32, slice, &error));
+    CHECK(!make_ink_cold_tensor_slice(bad_tensor, 0, 0, 8192, 0, 4, 32, slice, &error));
     CHECK(error == "invalid tensor payload geometry");
-    CHECK(!make_ink_cold_tensor_slice(tensor, 0, 0, 8192, 4, 4, 288, 32, slice, &error));
+    CHECK(!make_ink_cold_tensor_slice(tensor, 0, 0, 8192, 4, 4, 32, slice, &error));
     CHECK(error == "expert index out of range");
-    CHECK(!make_ink_cold_tensor_slice(tensor, 0, 0, 900, 0, 4, 288, 32, slice, &error));
+    CHECK(!make_ink_cold_tensor_slice(tensor, 0, 0, 900, 0, 4, 32, slice, &error));
     CHECK(error == "tensor payload outside shard");
-    CHECK(!make_ink_cold_tensor_slice(tensor, 0, 0, 8192, 0, 4, 300, 32, slice, &error));
-    CHECK(error == "expert stride/count does not partition tensor payload");
-    CHECK(!make_ink_cold_tensor_slice(tensor, 0, 0, 8192, 0, 8, 144, 32, slice, &error));
-    CHECK(error == "expert stride/count does not partition tensor payload");
+    CHECK(!make_ink_cold_tensor_slice(tensor, 0, 0, 8192, 0, 4, 32, slice, &error));
+    CHECK(error == "expert axis/count does not partition tensor payload");
+    CHECK(!make_ink_cold_tensor_slice(tensor, 0, 0, 8192, 0, 8, 32, slice, &error));
+    CHECK(error == "expert axis/count does not partition tensor payload");
 
     // Separate gate/up/down spans across two shards; header bytes are reserved at [0,32).
     InkColdSourceDesc separate{};
