@@ -407,10 +407,23 @@ struct GgufAdapter {
         if (dn_slice.span.bytes != lm.dn_stride)
             return fail("GGUF down stride disagrees with loader metadata");
 
+        if (expert_index >= lm.gate_scale.size() || expert_index >= lm.up_scale.size() ||
+            expert_index >= lm.dn_scale.size())
+            return fail("GGUF expert scale metadata is incomplete");
         if (!make_ink_cold_gguf_raw_desc(gu_slice, up ? &up_slice : nullptr, dn_slice,
                                          lm.is_fused_gu, lm.dn_offset, lm.body_bytes,
                                          source_sizes, out, &err))
             return false;
+        strata::quant::sk::GgufExpertHeader header{};
+        header.magic = 0x47475546u;
+        header.gu_type = lm.gu_type;
+        header.dn_type = lm.dn_type;
+        header.flags = 0u;
+        header.gate_scale = lm.gate_scale[expert_index];
+        header.up_scale = lm.up_scale[expert_index];
+        header.dn_scale = lm.dn_scale[expert_index];
+        header.reserved = 0u;
+        std::memcpy(out.header.data(), &header, sizeof(header));
         err.clear();
         return true;
     }
