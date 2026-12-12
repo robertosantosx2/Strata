@@ -614,7 +614,7 @@ if(STRATA_BUILD_TESTS)
   add_executable(expert_multi_test src/kernels/cpu/expert_multi_test.cpp)
   target_link_libraries(expert_multi_test PRIVATE strata_kernels_cpu)
   add_test(NAME expert_multi_test COMMAND expert_multi_test)
-  # GGUF ColdStore source-span validation (host-only; no model, disk I/O, or GPU required).
+  # GGUF ColdStore source-span/ring validation (host-only; creates a tiny temporary GGUF fixture, no model or GPU required).
   find_package(Threads REQUIRED)
   add_executable(ink_cold_source_test src/inkling2/ink_cold_source_test.cpp)
   target_include_directories(ink_cold_source_test PRIVATE src/inkling2 include)
