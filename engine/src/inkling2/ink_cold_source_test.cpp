@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <atomic>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <cstdio>
 #include <limits>
 #include <string>
@@ -188,6 +190,56 @@ int main() {
     InkGgufColdStore invalid_header_store;
     CHECK(!invalid_header_store.open({header_overlap}, {128, 128}, 128, 8 * 128, 1, reader, runtime_error));
 
-    InkGgufColdStore undersized_store;    CHECK(!undersized_store.open({runtime_desc}, {128, 128}, 128, 7 * 128, 1, reader, runtime_error));
+    InkGgufColdStore undersized_store;
+    CHECK(!undersized_store.open({runtime_desc}, {128, 128}, 128, 7 * 128, 1, reader, runtime_error));
 
+    // Parse a real minimal GGUF v3 file and exercise the model-aware shard/tensor lookup.
+    std::vector<uint8_t> gguf_bytes;
+    auto put_u32 = [&gguf_bytes](uint32_t value) {
+        for (int i = 0; i < 4; ++i) gguf_bytes.push_back(static_cast<uint8_t>(value >> (8 * i)));
+    };
+    auto put_u64 = [&gguf_bytes](uint64_t value) {
+        for (int i = 0; i < 8; ++i) gguf_bytes.push_back(static_cast<uint8_t>(value >> (8 * i)));
+    };
+    auto put_string = [&put_u64, &gguf_bytes](const std::string& value) {
+        put_u64(static_cast<uint64_t>(value.size()));
+        gguf_bytes.insert(gguf_bytes.end(), value.begin(), value.end());
+    };
+    put_u32(0x46554747u); // GGUF magic
+    put_u32(3);            // GGUF v3
+    put_u64(1);            // one tensor
+    put_u64(0);            // no metadata entries
+    put_string("blk.0.ffn_gate_exps.weight");
+    put_u32(3);
+    put_u64(256); put_u64(1); put_u64(1);
+    put_u32(12);           // Q4_K: 256 elements / 144 bytes
+    put_u64(0);            // tensor payload begins at data_start
+    while ((gguf_bytes.size() & 31u) != 0) gguf_bytes.push_back(0);
+    const size_t fixture_data_start = gguf_bytes.size();
+    for (size_t i = 0; i < 144; ++i) gguf_bytes.push_back(static_cast<uint8_t>(i ^ 0x5a));
+    const auto fixture_path = std::filesystem::temp_directory_path() / "strata-ink-cold-source-fixture.gguf";
+    {
+        std::ofstream fixture(fixture_path, std::ios::binary | std::ios::trunc);
+        CHECK(fixture.good());
+        fixture.write(reinterpret_cast<const char*>(gguf_bytes.data()), static_cast<std::streamsize>(gguf_bytes.size()));
+        CHECK(fixture.good());
+    }
+    {
+        strata::GgufModel fixture(std::vector<std::string>{fixture_path.string()});
+        size_t source_id = 99;
+        const auto* real_tensor = fixture.find("blk.0.ffn_gate_exps.weight", &source_id);
+        CHECK(real_tensor != nullptr && source_id == 0);
+        CHECK(fixture.shard(0).data_start() == fixture_data_start);
+        InkColdTensorSlice real_slice{};
+        CHECK(make_ink_cold_tensor_slice(fixture, *real_tensor, 0, 1, 32, real_slice, &error));
+        CHECK(real_slice.span.source_id == 0);
+        CHECK(real_slice.span.source_off == fixture_data_start);
+        CHECK(real_slice.span.bytes == 144);
+        CHECK(real_slice.tensor_payload_bytes == 144);
+        auto foreign_tensor = *real_tensor;
+        CHECK(!make_ink_cold_tensor_slice(fixture, foreign_tensor, 0, 1, 32, real_slice, &error));
+    }
+    std::error_code fixture_ec;
+    std::filesystem::remove(fixture_path, fixture_ec);
+    CHECK(!fixture_ec);
     return 0;
