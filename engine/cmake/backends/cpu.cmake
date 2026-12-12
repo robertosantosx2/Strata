@@ -615,8 +615,10 @@ if(STRATA_BUILD_TESTS)
   target_link_libraries(expert_multi_test PRIVATE strata_kernels_cpu)
   add_test(NAME expert_multi_test COMMAND expert_multi_test)
   # GGUF ColdStore source-span validation (host-only; no model, disk I/O, or GPU required).
+  find_package(Threads REQUIRED)
   add_executable(ink_cold_source_test src/inkling2/ink_cold_source_test.cpp)
   target_include_directories(ink_cold_source_test PRIVATE src/inkling2 include)
+  target_link_libraries(ink_cold_source_test PRIVATE Threads::Threads)
   target_compile_features(ink_cold_source_test PRIVATE cxx_std_17)
   add_test(NAME ink_cold_source_test COMMAND ink_cold_source_test)
   set_tests_properties(expert_multi_test PROPERTIES SKIP_RETURN_CODE 77)   # no AVX-512: skipped
