@@ -1752,7 +1752,7 @@ void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, int
         !t->oracle_trace_tree && n_tok == 1 && t->oracle_trace_n_embd > 0 &&
         t->oracle_trace_n_expert > 0 && k > 0 && k <= t->oracle_trace_n_expert) {
         const uint64_t header_bytes = 8u + 6u * sizeof(uint32_t);
-        const uint64_t record_bytes = 2u * sizeof(uint32_t) + sizeof(uint64_t) +
+        const uint64_t record_bytes = 3u * sizeof(uint32_t) + sizeof(uint64_t) +
             (uint64_t) t->oracle_trace_n_embd * sizeof(float) + (uint64_t) k * sizeof(int32_t);
         if (!t->oracle_trace_header) {
             if (header_bytes + record_bytes > t->oracle_trace_cap) {
