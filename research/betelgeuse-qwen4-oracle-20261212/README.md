@@ -48,9 +48,9 @@ These are valuable owners and baselines. Do not introduce a second cache, a seco
 
 ### 3.4 Existing route diagnostics
 
-- `HY4_FLASH_ROUTING_DUMP` in `engine/src/hy4flash_gguf/engine.cpp` writes text rows: step, block, then 16 expert IDs.
+- `HY4_FLASH_ROUTING_DUMP` in `engine/src/hy4flash_gguf/engine.cpp` writes text rows: generation-loop step, block, then 16 expert IDs. It copies only 16 IDs, so when `n_tok > 1` it records only the first row. During prompt chunks `rd.step` can remain 0; the dump is therefore not a complete prompt trace.
 - The callback copies IDs D2H synchronously. `forward.cu` synchronizes the CUDA stream before invoking `on_routing`; this diagnostic hook disables several optimized paths (for example async/window decode and graph-capture eligibility).
-- Use it only to obtain offline ground-truth traces, not for performance measurements or an always-on production collector.
+- Use it only to obtain small decode ground-truth traces (steady-state `n_tok == 1`), not for performance measurements, complete prompt traces or an always-on production collector.
 - The separate `FNX_ROUTE_TRACE` / `FNX_PREFETCH_PROBE` mechanisms belong to the Flash-Next split engine (48×512 or 64×512), not this Qwen4 path. They are not a Qwen4 baseline.
 - The generic `terminal/tools/collect_profile_traces.py --dump-routing` helper and its binary parser are a separate route format; compatibility with this Qwen4 executable has not been established. Do not merge formats by assumption.
 
@@ -65,7 +65,7 @@ Transferable idea: learn the relationship between an earlier hidden-state tap an
 ### Stage A — offline ground truth and tap capture
 
 1. Use `HY4_FLASH_ROUTING_DUMP` only for exact target routes in a diagnostic run; record that it disables fast paths and adds synchronization.
-2. Identify one or more stable source taps in `forward.cu`. The current MoE call passes `f_cur_in` as the MatIn (the actual projection input), and route IDs are available in `LatentMoeTrace`.
+2. Identify one or more stable source taps in `forward.cu`. The underlying `reduced.as<float>()` is the always-available normalized FP32 activation passed to `latent_moe`; `MatIn` also carries optional `f32`/`f16` and Q8 views, but `MatIn.f32` may be null off the GEMM path. Capture `reduced.as<float>()` as the initial feature tap and record the actual route IDs from `LatentMoeTrace`.
 3. Capture selected tap vectors and future target block route IDs in an opt-in diagnostic mode. Keep the existing route dump unchanged.
 4. Capture model/pack hashes, block geometry, token index, source tap/block, target block, exact top-16 IDs/weights, expert bytes, residency/miss state and monotonic timestamps.
 5. Use bounded sampling and prompt/session-level train/validation/sealed-test splits. No raw prompt text.
@@ -158,10 +158,10 @@ Only after A-D pass: compare existing ExpertHeat eviction/admission with a futur
 
 ### Hidden-state tap is available
 
-- `engine/include/strata/hy4flash_gguf/mat.hpp` defines `MatIn` with `q8`, optional `f16`, and `f32` (the activation as it lies, FP32; no FP16 round-trip), plus `n` and a staging stamp.
-- In `forward.cu`, `f_cur_in` is built from `reduced.as<float>()` and the Q8 image via `mat_staged(...)`; the same `MatIn` is passed to `latent_moe(...)`. The comment explicitly says this is the MatIn the projections/router read, not the raw Q8 image.
-- `latent_moe` can return `LatentMoeTrace tr` with exact IDs. `ForwardOptions::on_routing` currently runs after `cudaStreamSynchronize(stream)`, so the diagnostic callback can safely copy both `f_cur_in.f32` and `tr.ids` for a small offline sample. It is not suitable for throughput benchmarking.
-- The current callback does not carry `n_tok` or the activation pointer. A new opt-in Oracle trace callback should carry block, token rows, feature width, `f32` pointer, route IDs and model generation. Start with decode (`n_tok == 1`) unless the callback is explicitly extended for prompt rows.
+- `engine/include/strata/hy4flash_gguf/mat.hpp` defines `MatIn` with `q8`, optional `f16`, optional `f32`, `n` and a staging stamp. `MatIn.f32` is null off the GEMM path; it must not be assumed present.
+- In `forward.cu`, `reduced.as<float>()` is the always-available normalized activation passed to `latent_moe`; `f_cur_in` is built from it plus the Q8 image via `mat_staged(...)` and is also passed to `latent_moe`. The initial Oracle feature tap should be `reduced.as<float>()`, not the optional `MatIn.f32` field.
+- `latent_moe` can return `LatentMoeTrace tr` with exact IDs. `ForwardOptions::on_routing` currently runs after `cudaStreamSynchronize(stream)`, so a diagnostic callback can safely copy the activation and `tr.ids` for a small offline sample. It is not suitable for throughput benchmarking.
+- The current callback does not carry `n_tok`, activation pointer, feature width or absolute positions. A new opt-in Oracle trace callback should carry block, token rows, feature width, `reduced.as<float>()`, route IDs, and token-position/generation metadata.
 - For a later asynchronous collector, `reduced` scratch may be reused after the block. Copy the tap to a dedicated bounded device ring on the compute stream, then D2H from that ring on a copy stream; do not let an async D2H read race with scratch reuse.
 
 ### GGUF page-cache path
@@ -173,10 +173,10 @@ Only after A-D pass: compare existing ExpertHeat eviction/admission with a futur
 
 ### Gate A status
 
-- [x] Identified the exact Qwen4 feature source (`MatIn.f32`) and exact route output (`LatentMoeTrace` IDs).
+- [x] Identified the exact Qwen4 feature source (`reduced.as<float>()`, with optional MatIn views) and exact route output (`LatentMoeTrace` IDs).
 - [x] Identified the current synchronization cost of the route callback.
 - [x] Identified the mapped GGUF / `pread_at` ownership and absence of an explicit prefetch API.
-- [ ] Implement a bounded diagnostic trace callback and binary schema; keep it opt-in and separate from the existing route dump.
+- [ ] Implement a bounded diagnostic trace callback with `n_tok`/position metadata and binary schema; keep it opt-in and separate from the existing route dump.
 - [ ] Add a CPU-only page-prefetch range test and a cold/warm file-cache benchmark before any live prefetch integration.
 
 
