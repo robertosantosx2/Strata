@@ -87,6 +87,33 @@ inline bool ink_cold_source_range_fits(uint64_t off, size_t bytes, uint64_t limi
     return off <= limit && static_cast<uint64_t>(bytes) <= limit - off;
 }
 
+// Model-aware overload: resolve and verify the owning shard from GgufModel itself.
+// This prevents callers from pairing a TensorInfo with the wrong shard's data_start/file_size.
+inline bool make_ink_cold_tensor_slice(
+    const strata::GgufModel& model,
+    const strata::TensorInfo& tensor,
+    size_t expert_index,
+    size_t expected_experts,
+    size_t dst_off,
+    InkColdTensorSlice& out,
+    std::string* error = nullptr) {
+    auto fail = [&](const char* why) {
+        if (error) *error = why;
+        return false;
+    };
+    size_t shard_index = 0;
+    const strata::TensorInfo* owned = model.find(tensor.name, &shard_index);
+    if (owned != &tensor) return fail("tensor does not belong to GGUF model");
+    if (shard_index > static_cast<size_t>((std::numeric_limits<uint32_t>::max)()))
+        return fail("GGUF shard index exceeds source id range");
+    const auto& shard = model.shard(shard_index);
+    if (!model.in_bounds(tensor, shard_index))
+        return fail("GGUF tensor is outside its owning shard");
+    return make_ink_cold_tensor_slice(tensor, static_cast<uint32_t>(shard_index),
+                                      shard.data_start(), shard.file_size(), expert_index,
+                                      expected_experts, dst_off, out, error);
+}
+
 // Validate before publishing a descriptor to an asynchronous reader. Source sizes
 // are per-shard file sizes; destination gaps are allowed for the GGUF_RAW header
 // and alignment padding, but non-empty destination ranges must be disjoint.
