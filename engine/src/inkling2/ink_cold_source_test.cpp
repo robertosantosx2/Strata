@@ -148,10 +148,11 @@ int main() {
     };
     InkGgufColdStore runtime_store;
     std::string runtime_error;
-    CHECK(runtime_store.open({runtime_desc}, {128, 128}, 128, 8 * 128, 2, reader, runtime_error));
+    CHECK(runtime_store.open({InkColdSourceDesc{}, runtime_desc}, {128, 128}, 128, 8 * 128, 2, reader, runtime_error));
     int slot_a = -1, slot_b = -1;
-    const uint8_t* body_a = runtime_store.demand_begin(0, 0, 1, slot_a);
-    const uint8_t* body_b = runtime_store.demand_begin(0, 0, 1, slot_b);
+    CHECK(runtime_store.demand_begin(0, 0, 1, slot_a) == nullptr); // resident/repack key is not streamable
+    const uint8_t* body_a = runtime_store.demand_begin(1, 0, 1, slot_a);
+    const uint8_t* body_b = runtime_store.demand_begin(1, 0, 1, slot_b);
     CHECK(body_a && body_b && body_a == body_b && slot_a == slot_b);
     CHECK(runtime_store.wait_all(slot_a));
     CHECK(std::memcmp(body_a, runtime_desc.header.data(), runtime_desc.header.size()) == 0);
@@ -181,7 +182,11 @@ int main() {
     failing_store.unpin_slot(failing_slot);
     failing_store.close();
 
-    InkGgufColdStore undersized_store;
-    CHECK(!undersized_store.open({runtime_desc}, {128, 128}, 128, 7 * 128, 1, reader, runtime_error));
+    InkColdSourceDesc header_overlap = runtime_desc;
+    header_overlap.spans[0].dst_off = 0;
+    InkGgufColdStore invalid_header_store;
+    CHECK(!invalid_header_store.open({header_overlap}, {128, 128}, 128, 8 * 128, 1, reader, runtime_error));
+
+    InkGgufColdStore undersized_store;    CHECK(!undersized_store.open({runtime_desc}, {128, 128}, 128, 7 * 128, 1, reader, runtime_error));
 
     return 0;
