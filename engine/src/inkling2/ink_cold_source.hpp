@@ -176,7 +176,8 @@ inline bool make_ink_cold_gguf_raw_desc(
         return fail("down offset does not match canonical GGUF_RAW alignment");
     if (down.span.dst_off != dn_offset)
         return fail("down slice destination mismatch");
-    if (down.span.bytes > (std::numeric_limits<size_t>::max)() - dn_offset - 31u)
+    if (dn_offset > (std::numeric_limits<size_t>::max)() - 31u ||
+        down.span.bytes > (std::numeric_limits<size_t>::max)() - dn_offset - 31u)
         return fail("GGUF_RAW body size overflow");
     const size_t expected_body_bytes = (dn_offset + down.span.bytes + 31u) & ~size_t(31u);
     if (body_bytes != expected_body_bytes)
