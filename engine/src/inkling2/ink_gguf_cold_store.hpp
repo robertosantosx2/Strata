@@ -207,8 +207,10 @@ public:
                     slot.tick = ++tick_;
                     slot.pin = 1;
                     slot.io_active = 1;
-                    std::memcpy(pool_ + static_cast<size_t>(slot_index) * slot_stride_,
-                                desc.header.data(), desc.header.size());
+                    uint8_t* slot_body = pool_ + static_cast<size_t>(slot_index) * slot_stride_;
+                    // Match the resident GGUF_RAW assembler: alignment gaps and tail padding are zero-filled.
+                    std::memset(slot_body, 0, desc.body_bytes);
+                    std::memcpy(slot_body, desc.header.data(), desc.header.size());
                     if (auto* state = sched_.slot_state(slot_index)) state->reset_for_load(key);
                     where_[key] = slot_index;
                     out_slot = slot_index;
