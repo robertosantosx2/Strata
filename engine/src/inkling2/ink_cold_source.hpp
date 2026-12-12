@@ -131,8 +131,6 @@ inline bool validate_ink_cold_source_desc(
     return true;
 }
 
-} // namespace ink2
-
 // Assemble source slices into the exact GGUF_RAW body layout emitted by
 // InkGgufLoader::read_expert_body(): 32-byte header, gate/up payload, 32-byte
 // aligned down offset, then down payload and tail padding.
@@ -187,3 +185,5 @@ inline bool make_ink_cold_gguf_raw_desc(
     out = candidate;
     return true;
 }
+
+} // namespace ink2
