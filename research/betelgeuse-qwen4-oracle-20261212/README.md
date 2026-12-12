@@ -153,3 +153,29 @@ Only after A-D pass: compare existing ExpertHeat eviction/admission with a futur
 - Qwen4 expert staging and residency: https://github.com/robertosantosx2/Strata/blob/docs/qwen4-omp-mtp-msi-experiment-2026-12-08/engine/src/hy4flash_gguf/forward.cu
 - Qwen4 router: https://github.com/robertosantosx2/Strata/blob/docs/qwen4-omp-mtp-msi-experiment-2026-12-08/engine/src/hy4flash_gguf/own/router.cu
 - Qwen4 route dump: https://github.com/robertosantosx2/Strata/blob/docs/qwen4-omp-mtp-msi-experiment-2026-12-08/engine/src/hy4flash_gguf/engine.cpp
+
+## 10. Gate A source audit (2026-12-12)
+
+### Hidden-state tap is available
+
+- `engine/include/strata/hy4flash_gguf/mat.hpp` defines `MatIn` with `q8`, optional `f16`, and `f32` (the activation as it lies, FP32; no FP16 round-trip), plus `n` and a staging stamp.
+- In `forward.cu`, `f_cur_in` is built from `reduced.as<float>()` and the Q8 image via `mat_staged(...)`; the same `MatIn` is passed to `latent_moe(...)`. The comment explicitly says this is the MatIn the projections/router read, not the raw Q8 image.
+- `latent_moe` can return `LatentMoeTrace tr` with exact IDs. `ForwardOptions::on_routing` currently runs after `cudaStreamSynchronize(stream)`, so the diagnostic callback can safely copy both `f_cur_in.f32` and `tr.ids` for a small offline sample. It is not suitable for throughput benchmarking.
+- The current callback does not carry `n_tok` or the activation pointer. A new opt-in Oracle trace callback should carry block, token rows, feature width, `f32` pointer, route IDs and model generation. Start with decode (`n_tok == 1`) unless the callback is explicitly extended for prompt rows.
+- For a later asynchronous collector, `reduced` scratch may be reused after the block. Copy the tap to a dedicated bounded device ring on the compute stream, then D2H from that ring on a copy stream; do not let an async D2H read race with scratch reuse.
+
+### GGUF page-cache path
+
+- `engine/include/strata/hy4flash_gguf/model_file.hpp` wraps `GgufModel`: `at()` returns mapped tensor bytes, `pread_at()` reads into an owning buffer, and `physical()` maps virtual offsets to shard path + physical file offset.
+- The underlying `GgufFile` uses read-only `mmap(MAP_PRIVATE)` on POSIX and keeps its file descriptor private; the audited reader has no explicit page-prefetch API.
+- `ExpertSlices::stage_async()` reads the three expert planes through the mapped pointer when available, otherwise `pread_at()`, then stages pinned and uploads on the separate CUDA copy stream.
+- Candidate for Stage C: add a bounded `ModelFile::prefetch_at(offset, bytes)` backed by a page-aligned `madvise(MADV_WILLNEED)` on the existing mapping, or a reader-owned `posix_fadvise(POSIX_FADV_WILLNEED)`/`readahead` implementation using the existing shard fd. Do not open a file descriptor per ticket. Measure actual cold-read latency; the hint is advisory and may not help when the page cache is already warm.
+
+### Gate A status
+
+- [x] Identified the exact Qwen4 feature source (`MatIn.f32`) and exact route output (`LatentMoeTrace` IDs).
+- [x] Identified the current synchronization cost of the route callback.
+- [x] Identified the mapped GGUF / `pread_at` ownership and absence of an explicit prefetch API.
+- [ ] Implement a bounded diagnostic trace callback and binary schema; keep it opt-in and separate from the existing route dump.
+- [ ] Add a CPU-only page-prefetch range test and a cold/warm file-cache benchmark before any live prefetch integration.
+
