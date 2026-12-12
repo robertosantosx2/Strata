@@ -691,3 +691,12 @@ Therefore the status contract must cross the actual CPU/GPU hand-off:
 3. Status publication must be synchronized with output publication and tied to the same sequence/generation, so a stale failure cannot poison a later dispatch and a later success cannot hide an earlier failed group.
 
 This narrows the implementation task to two concrete aggregation gates. Do not enable the GGUF store until both gates and their injected read-failure tests exist. No code or runtime behavior was changed by this source trace.
+
+
+## 28. M=1 doorbell ABI has no failure channel
+
+The current `InkMappedDoorbell` layout contains `ring` and `ack`, followed by job metadata and the `y[k]` result vectors; it has no status/error field. `k_ink_doorbell_wait_collect()` waits only until `bell->ack == seq`, then unconditionally multiplies and copies each `bell->y[k]` vector into `y_pair`. This confirms that changing the host evaluator to return `bool` is not sufficient by itself.
+
+A safe M=1 implementation must version/extend the host-device handshake (or provide an equivalent sequence-scoped status buffer) and make `k_ink_doorbell_wait_collect()` avoid consuming CPU outputs when the matching sequence failed. The status must be published before the matching ack with system-scope ordering, and the graph's subsequent aggregation/commit path must observe the failure rather than treating an omitted CPU vector as a valid zero. Preserve the existing ABI/layout for configurations that do not enable GGUF cold reads; do not silently repurpose padding without checking alignment, ABI and graph capture assumptions.
+
+No ABI or kernel change was made. This is a source-level finding only.
