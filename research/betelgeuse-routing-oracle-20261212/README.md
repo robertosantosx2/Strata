@@ -1,3 +1,5 @@
+> **Superseded for Qwen4.** This initial RFC was created from the older `main` branch (`c234774...`), whose `engine/src/split`/FNX instrumentation is the Flash-Next path (48×512 / 64×512), not the Qwen4 `hy4flash_gguf` engine. Do not use this document as the Qwen4 integration plan. The correct Qwen4-specific RFC is on [`research/betelgeuse-qwen4-oracle-20261212`](https://github.com/robertosantosx2/Strata/tree/research/betelgeuse-qwen4-oracle-20261212), based on `docs/qwen4-omp-mtp-msi-experiment-2026-12-08` (`a763751...`).
+
 # Research RFC: Betelgeuse-inspired learned routing oracle for STRATA
 
 **Status:** design / feasibility gate; no runtime implementation in this branch yet.  
