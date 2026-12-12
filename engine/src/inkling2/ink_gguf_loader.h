@@ -16,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
