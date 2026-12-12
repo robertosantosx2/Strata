@@ -193,7 +193,8 @@ int main() {
     InkGgufColdStore undersized_store;
     CHECK(!undersized_store.open({runtime_desc}, {128, 128}, 128, 7 * 128, 1, reader, runtime_error));
 
-    // Parse a real minimal GGUF v3 file and exercise the model-aware shard/tensor lookup.
+    // Parse a real minimal GGUF v3 file, derive three slices from its directory,
+    // then stream the assembled expert through the real GgufFile::pread_at reader.
     std::vector<uint8_t> gguf_bytes;
     auto put_u32 = [&gguf_bytes](uint32_t value) {
         for (int i = 0; i < 4; ++i) gguf_bytes.push_back(static_cast<uint8_t>(value >> (8 * i)));
@@ -205,39 +206,64 @@ int main() {
         put_u64(static_cast<uint64_t>(value.size()));
         gguf_bytes.insert(gguf_bytes.end(), value.begin(), value.end());
     };
-    put_u32(0x46554747u); // GGUF magic
-    put_u32(3);            // GGUF v3
-    put_u64(1);            // one tensor
-    put_u64(0);            // no metadata entries
-    put_string("blk.0.ffn_gate_exps.weight");
-    put_u32(3);
-    put_u64(256); put_u64(1); put_u64(1);
-    put_u32(12);           // Q4_K: 256 elements / 144 bytes
-    put_u64(0);            // tensor payload begins at data_start
+    put_u32(0x46554747u); put_u32(3); put_u64(3); put_u64(0);
+    const std::array<std::string, 3> tensor_names{{
+        "blk.0.ffn_gate_exps.weight", "blk.0.ffn_up_exps.weight", "blk.0.ffn_down_exps.weight"
+    }};
+    const std::array<uint64_t, 3> tensor_offsets{{0, 160, 320}};
+    for (size_t t = 0; t < tensor_names.size(); ++t) {
+        put_string(tensor_names[t]);
+        put_u32(3); put_u64(256); put_u64(1); put_u64(1);
+        put_u32(12); put_u64(tensor_offsets[t]); // Q4_K, one expert, 144-byte payload
+    }
     while ((gguf_bytes.size() & 31u) != 0) gguf_bytes.push_back(0);
     const size_t fixture_data_start = gguf_bytes.size();
-    for (size_t i = 0; i < 144; ++i) gguf_bytes.push_back(static_cast<uint8_t>(i ^ 0x5a));
+    for (size_t i = 0; i < 464; ++i) gguf_bytes.push_back(static_cast<uint8_t>((i * 13u + 7u) & 0xffu));
     const auto fixture_path = std::filesystem::temp_directory_path() / "strata-ink-cold-source-fixture.gguf";
     {
-        std::ofstream fixture(fixture_path, std::ios::binary | std::ios::trunc);
-        CHECK(fixture.good());
-        fixture.write(reinterpret_cast<const char*>(gguf_bytes.data()), static_cast<std::streamsize>(gguf_bytes.size()));
-        CHECK(fixture.good());
+        std::ofstream fixture_file(fixture_path, std::ios::binary | std::ios::trunc);
+        CHECK(fixture_file.good());
+        fixture_file.write(reinterpret_cast<const char*>(gguf_bytes.data()), static_cast<std::streamsize>(gguf_bytes.size()));
+        CHECK(fixture_file.good());
     }
     {
         strata::GgufModel fixture(std::vector<std::string>{fixture_path.string()});
-        size_t source_id = 99;
-        const auto* real_tensor = fixture.find("blk.0.ffn_gate_exps.weight", &source_id);
-        CHECK(real_tensor != nullptr && source_id == 0);
-        CHECK(fixture.shard(0).data_start() == fixture_data_start);
-        InkColdTensorSlice real_slice{};
-        CHECK(make_ink_cold_tensor_slice(fixture, *real_tensor, 0, 1, 32, real_slice, &error));
-        CHECK(real_slice.span.source_id == 0);
-        CHECK(real_slice.span.source_off == fixture_data_start);
-        CHECK(real_slice.span.bytes == 144);
-        CHECK(real_slice.tensor_payload_bytes == 144);
-        auto foreign_tensor = *real_tensor;
-        CHECK(!make_ink_cold_tensor_slice(fixture, foreign_tensor, 0, 1, 32, real_slice, &error));
+        std::vector<uint64_t> fixture_sizes{fixture.shard(0).file_size()};
+        std::array<InkColdTensorSlice, 3> real_slices{};
+        for (size_t t = 0; t < tensor_names.size(); ++t) {
+            size_t source_id = 99;
+            const auto* tensor_info = fixture.find(tensor_names[t], &source_id);
+            CHECK(tensor_info != nullptr && source_id == 0);
+            const size_t dst = (t == 0) ? 32 : (t == 1) ? 176 : 320;
+            CHECK(make_ink_cold_tensor_slice(fixture, *tensor_info, 0, 1, dst, real_slices[t], &error));
+            CHECK(real_slices[t].span.source_off == fixture_data_start + tensor_offsets[t]);
+            CHECK(real_slices[t].span.bytes == 144);
+            CHECK(real_slices[t].tensor_payload_bytes == 144);
+            auto foreign_tensor = *tensor_info;
+            CHECK(!make_ink_cold_tensor_slice(fixture, foreign_tensor, 0, 1, dst, real_slices[t], &error));
+        }
+        InkColdSourceDesc real_desc{};
+        CHECK(make_ink_cold_gguf_raw_desc(real_slices[0], &real_slices[1], real_slices[2],
+                                          false, 320, 480, fixture_sizes, real_desc, &error));
+        for (size_t i = 0; i < real_desc.header.size(); ++i)
+            real_desc.header[i] = static_cast<uint8_t>(0xd0u + i);
+        auto real_reader = [&fixture](int source_id, uint64_t off, uint8_t* dst, size_t bytes) {
+            if (source_id != 0 || off > fixture.shard(0).file_size() ||
+                bytes > fixture.shard(0).file_size() - off) return false;
+            return fixture.shard(0).pread_at(off, dst, bytes);
+        };
+        InkGgufColdStore real_store;
+        CHECK(real_store.open({real_desc}, fixture_sizes, 480, 8 * 480, 2, real_reader, runtime_error));
+        int real_slot = -1;
+        const uint8_t* real_body = real_store.demand_begin(0, 0, 1, real_slot);
+        CHECK(real_body != nullptr && real_store.wait_all(real_slot));
+        CHECK(std::memcmp(real_body, real_desc.header.data(), 32) == 0);
+        CHECK(std::memcmp(real_body + 32, gguf_bytes.data() + fixture_data_start, 144) == 0);
+        CHECK(std::memcmp(real_body + 176, gguf_bytes.data() + fixture_data_start + 160, 144) == 0);
+        CHECK(std::memcmp(real_body + 320, gguf_bytes.data() + fixture_data_start + 320, 144) == 0);
+        for (size_t i = 464; i < real_desc.body_bytes; ++i) CHECK(real_body[i] == 0);
+        real_store.unpin_slot(real_slot);
+        real_store.close();
     }
     std::error_code fixture_ec;
     std::filesystem::remove(fixture_path, fixture_ec);
