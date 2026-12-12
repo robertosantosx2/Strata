@@ -338,15 +338,15 @@ Implementation branch: `research/betelgeuse-qwen4-oracle-generic-20261213`, base
 - Capture requires full verifier window `T == 1`, callback `n_tok == 1`, a non-tree round, valid layer/position, and stable `k`. It therefore cannot accidentally take row zero from a multi-token speculative window.
 - Each record stores layer, absolute 64-bit position, feature width, top-k width, the FP32 router-input row and exact expert IDs.
 - The writer is opt-in, host-side, checked, and capped at 64 MiB. It does not alter `--dump-routing`.
-- Format: `Q4ORCL01`, version 1, endian marker, `n_embd`, `n_experts`, `top_k`, `n_layers`; each record uses `uint32 layer, uint64 position, uint32 n_embd, uint32 top_k, float[n_embd], int32[top_k]`.
-- Validator: `terminal/tools/inspect_qwen4_oracle_trace.py`; checks header/geometry, record truncation and shapes, layer and expert bounds, finite features, monotonic positions, and duplicate layer-position pairs. Optional `--model`, `--pack`, and `--manifest` arguments produce a sidecar JSON with SHA-256 hashes for the trace, model, and pack.
+- Format: `Q4ORCL01`, version 1, endian marker, `n_embd`, `n_experts`, `top_k`, `n_layers`, and capture flags; each record uses `uint32 layer, uint64 position, uint32 n_embd, uint32 top_k, float[n_embd], int32[top_k]`. A nonzero capture flag marks a cap/shape/write-stop partial file, which the validator rejects.
+- Validator: `terminal/tools/inspect_qwen4_oracle_trace.py`; checks header/geometry and completion flags, record truncation and shapes, layer and expert bounds, finite features, monotonic positions, and duplicate layer-position pairs. Optional `--model`, `--pack`, and `--manifest` arguments produce a sidecar JSON with SHA-256 hashes for the trace, model, and pack.
 
 ### Current status
 
 - [x] Generic Qwen4 hook and per-window absolute-position handoff implemented.
 - [x] Bounded binary writer and versioned format implemented.
 - [x] Independent stdlib validator added.
-- [x] Binary header/record layout cross-checked against the validator's struct schema.
+- [x] Binary header/record layout cross-checked against the validator's struct schema, including the incomplete-capture flag.
 - [ ] Compile the generic CUDA target.
 - [ ] Run a short capture on the MSI and validate a non-empty trace.
 - [x] Add optional model/pack/trace SHA-256 provenance manifest generation to the validator.
