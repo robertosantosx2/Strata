@@ -135,7 +135,7 @@ def main() -> int:
                 "pack": {"name": args.pack.name, "bytes": args.pack.stat().st_size,
                          "sha256": sha256_file(args.pack)},
             }
-            args.manifest.write_text(json.dumps(result, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
+            args.manifest.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except (OSError, ValueError, struct.error) as exc:
         print(f"trace validation failed: {exc}", file=sys.stderr)
         return 2
