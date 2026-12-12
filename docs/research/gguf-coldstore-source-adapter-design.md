@@ -652,3 +652,26 @@ The fixture assertions cover:
 - exact payload reconstruction, header preservation and zero-filled tail padding.
 
 This is a single-shard fixture. It does not yet test the `GgufAdapter::make_cold_source_desc()` layer metadata/scales path or a real split-shard GGUF model. Those remain required before runner activation. No compiler, CTest, MSI or CI result is claimed.
+
+
+## 26. CPU M=1 / verify read-failure propagation is a hard activation gate
+
+A focused audit of the current `cuda/ink_hybrid.cuh` evaluator and dispatch paths found a correctness gap that must be closed before the GGUF store is connected:
+
+- `host_eval::eval_gguf_raw_batch_h()` accepts `void (*wait_down)(void*)`. It invokes the callback after gate/up activation work, but cannot observe whether the down projection became ready.
+- The existing native ColdStore callback used by `eval_verify_group()` and `eval_doorbell_job()` discards the boolean returned by `InkColdStore::wait_down()`. Reusing that callback shape for `InkGgufColdStore` would permit the evaluator to consume a partially filled down projection after an I/O failure.
+- Gate/up readiness is checked by the dispatchers, but a failed wait currently results in a zero-filled expert output rather than a surfaced dispatch failure. A failed demand or down wait has the same risk of being treated as an ordinary zero contribution.
+- The verify-group path (`eval_verify_group`) and M=1 mapped-doorbell path (`eval_doorbell_job`) are separate call sites. Fixing only one does not establish a safe CPU cold-read contract.
+
+Required contract before enabling either CPU path:
+
+1. Change the GGUF evaluator's down-wait callback to return `bool`; on false, it must not read down bytes or publish an expert result.
+2. Make evaluator entry points return an explicit success/failure status (including gate/up and down readiness). Propagate that status through both verify-group and doorbell dispatch to the owning inference step/aggregation boundary.
+3. Treat demand failure, gate/up failure, and down failure as inference errors, not as a valid zero-valued expert. Do not silently drop a routed expert's contribution.
+4. Preserve output buffers from being consumed on failure: either abort the enclosing dispatch before aggregation or carry an explicit failed-step status that prevents aggregation/commit. Merely clearing one expert output is insufficient.
+5. Add fault-injection coverage for each projection independently (gate, up, down), plus demand/slot failure, for both single-token M=1 and grouped verify execution. Assert that no partial result is committed.
+6. Keep the existing native `InkColdStore` behavior unchanged while adding a distinct GGUF-store dispatch path; do not cast or alias the two store types.
+
+This is a release gate, not a performance optimization. Until the evaluator/dispatch status contract and its fault tests exist, GGUF CPU M=1 and verify cold execution must remain disabled. The M>1 CUDA staging path must independently check both `wait_gate_up()` and `wait_down()` before H2D and must also propagate failure rather than staging incomplete bytes.
+
+No runtime behavior was changed by this audit. No compile, CTest, MSI, GPU, parity or performance validation is claimed.
