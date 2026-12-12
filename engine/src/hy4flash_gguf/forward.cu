@@ -3488,7 +3488,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
     if (opt.dfly != nullptr) opt.dfly->valid = false;
     const bool allow_borrow = prefill_borrow_on() && !opt.resident_experts;
     if(!opt.exact_columns && layer_major_on() && (!auto_chunk_on() || g_auto_dispatch) && !g_layer_major && (tokens.size()>(std::size_t)prefill_compute_chunk() || (allow_borrow && tokens.size()>(std::size_t)kGemmT))){
-        if(!opt.cache || !opt.dense || (opt.want_logits && !opt.logits_last_only) || opt.on_block || opt.teacher_state || opt.on_routing || opt.on_oracle_trace || opt.poison_scratch){
+        if(!opt.cache || !opt.dense || (opt.want_logits && !opt.logits_last_only) || opt.on_block || opt.teacher_state || opt.on_routing || (opt.on_oracle_trace && tokens.size() == 1) || opt.poison_scratch){
             err="layer-major requires cached last-row inference without diagnostic hooks";return false;
         }
         const int nb=(int)g.layers.size()-g.n_mtp_blocks,chunk=prefill_compute_chunk();
@@ -3688,7 +3688,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
     const bool verify_prepare = dfly_graph_option && graphs_enabled() && opt.exact_columns &&
         opt.dfly != nullptr && opt.dfly->mode == DflyCapture::Mode::verify_window && nt >= 1 && nt <= DflyDrafter::kMaxK + 1 &&
         res != nullptr && opt.cache != nullptr && kv_format(*opt.cache) != kKvF32 && !g_layer_major &&
-        !opt.on_block && !opt.on_attn && !opt.on_routing && !opt.on_oracle_trace && !opt.teacher_state && !pt && !opt.poison_scratch;
+        !opt.on_block && !opt.on_attn && !opt.on_routing && !(opt.on_oracle_trace && nt == 1) && !opt.teacher_state && !pt && !opt.poison_scratch;
     if (base_pos == 0) wk.invalidate_verify_graphs();
     static const int cpu_requested=[] {
         const char* e=std::getenv("STRATA_HY4_FLASH_CPU_MISS_MAX");return e?std::atoi(e):0;
@@ -3895,7 +3895,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
     // indexer contents. Recursive calls perform the original numerical path at the chosen extent.
     if(auto_chunk_on() && !g_auto_dispatch && nt>kGemmT) {
         if(!res || !opt.cache || !dense_arena_on || opt.on_block || opt.teacher_state ||
-           opt.on_routing || opt.on_oracle_trace || opt.poison_scratch || (opt.want_logits && !opt.logits_last_only)) {
+           opt.on_routing || (opt.on_oracle_trace && nt == 1) || opt.poison_scratch || (opt.want_logits && !opt.logits_last_only)) {
             err="automatic prefill chunk requires dense arena, cached last-row inference and no hooks";
             return false;
         }
@@ -4285,10 +4285,10 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         err="hy4-flash window path requires ASYNC_MOE=1, PDL=0, top16/kpool4";
         return false;
     }
-    const bool async_decode=!(window_option && opt.speculative && opt.decode_equivalent) && !g_layer_major && async_option && wk.async_primed && nt==1 && base_pos>0 && !wk.slices.complete && opt.on_routing==nullptr && opt.on_oracle_trace==nullptr && opt.on_block==nullptr && opt.teacher_state==nullptr && pt==nullptr && !opt.poison_scratch;
+    const bool async_decode=!(window_option && opt.speculative && opt.decode_equivalent) && !g_layer_major && async_option && wk.async_primed && nt==1 && base_pos>0 && !wk.slices.complete && opt.on_routing==nullptr && !(opt.on_oracle_trace && nt == 1) && opt.on_block==nullptr && opt.teacher_state==nullptr && pt==nullptr && !opt.poison_scratch;
     const bool window_decode=!opt.picture && window_option && opt.speculative && opt.decode_equivalent &&
         nt>=1 && nt<=kWindowTokens && !g_layer_major && res && opt.cache && base_pos>0 &&
-        !wk.slices.complete && !opt.on_routing && !opt.on_oracle_trace && !opt.on_block &&
+        !wk.slices.complete && !opt.on_routing && !(opt.on_oracle_trace && nt == 1) && !opt.on_block &&
         !opt.teacher_state && !pt && !opt.poison_scratch;
     if(window_decode && !wk.slices.prepare_window(gg,nt,g.expert_dim,g.expert_ff,g.swiglu_clamp)) {
         err="window supply initialization failed (requires 32 staging slots per pool)";return false;
@@ -4773,7 +4773,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         const bool can_capture = !opt.picture && (!opt.speculative || spec_capture) && !g_layer_major && !token_path && opt.dfly == nullptr && res != nullptr && opt.cache != nullptr && (nt == 1 || spec_capture) && base_pos > 0 &&
                                  opt.on_block == nullptr && opt.teacher_state == nullptr &&
                                  opt.on_attn == nullptr &&
-                                 opt.on_routing == nullptr && opt.on_oracle_trace == nullptr && pt == nullptr && !opt.poison_scratch &&
+                                 opt.on_routing == nullptr && !(opt.on_oracle_trace && nt == 1) && pt == nullptr && !opt.poison_scratch &&
                                  graphs_enabled() && wk.warm && (!async_option || wk.async_primed || spec_capture);
         // Capture attention alone when isolating FFN capture failures.
         static const bool capture_attn_only = [] {
@@ -5416,10 +5416,10 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
                        g.routed_scale, g.swiglu_clamp, rms_eps, ffn_out.as<float>(), m_sc.p, stream,
                        // Collect routing traces only when requested to avoid host-visible work on the normal
                        // path.
-                       (opt.on_routing != nullptr || opt.on_oracle_trace != nullptr) ? &tr : nullptr,
+                       (opt.on_routing != nullptr || (opt.on_oracle_trace != nullptr && nt == 1)) ? &tr : nullptr,
                        // AND THE MatIn, NOT THE RAW Q8 (ours): the projections dispatch on it.
                        f_cur_in);
-            if (opt.on_routing != nullptr || opt.on_oracle_trace != nullptr) {
+            if (opt.on_routing != nullptr || (opt.on_oracle_trace != nullptr && nt == 1)) {
                 const cudaError_t trace_sync = cudaStreamSynchronize(stream);
                 if (trace_sync != cudaSuccess) {
                     err = "forward_prefill: routing trace stream synchronization failed";
