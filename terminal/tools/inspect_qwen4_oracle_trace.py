@@ -42,16 +42,16 @@ def inspect(path: Path) -> dict:
     with path.open("rb") as stream:
         if read_exact(stream, 8) != MAGIC:
             raise ValueError("not a Q4ORCL01 generic Qwen4 trace")
-        raw = read_exact(stream, 24)
-        little = struct.unpack("<6I", raw)
+        raw = read_exact(stream, 28)
+        little = struct.unpack("<7I", raw)
         if little[1] == ENDIAN_MARKER:
             endian, fields = "<", little
         else:
-            big = struct.unpack(">6I", raw)
+            big = struct.unpack(">7I", raw)
             if big[1] != ENDIAN_MARKER:
                 raise ValueError("invalid endian marker")
             endian, fields = ">", big
-        version, _marker, n_embd, n_experts, top_k, n_layers = fields
+        version, _marker, n_embd, n_experts, top_k, n_layers, capture_flags = fields
         if version != 1:
             raise ValueError(f"unsupported trace version: {version}")
         if not (0 < n_embd <= 1_000_000 and 0 < n_experts <= 1_000_000 and
@@ -88,7 +88,7 @@ def inspect(path: Path) -> dict:
             seen_layer_positions.add(key)
             records += 1
 
-    valid = (records > 0 and invalid_layers == 0 and invalid_ids == 0 and
+    valid = (records > 0 and capture_flags == 0 and invalid_layers == 0 and invalid_ids == 0 and
              nonfinite == 0 and monotonic_positions)
     return {
         "format": MAGIC.decode("ascii"),
@@ -98,6 +98,8 @@ def inspect(path: Path) -> dict:
         "n_experts": n_experts,
         "top_k": top_k,
         "n_layers": n_layers,
+        "capture_flags": capture_flags,
+        "complete": capture_flags == 0,
         "records": records,
         "unique_positions": len(positions),
         "position_min": min(positions) if positions else None,
