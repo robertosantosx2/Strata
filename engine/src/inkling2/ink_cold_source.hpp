@@ -25,6 +25,7 @@ struct InkColdSourceSpan {
 // Three independently sourced projections. A fused gate+up tensor is represented
 // by spans[0] covering the fused bytes and an empty spans[1]; down remains spans[2].
 struct InkColdSourceDesc {
+    std::array<uint8_t, 32> header{}; // canonical GgufExpertHeader; source spans begin after this header
     std::array<InkColdSourceSpan, 3> spans{};
     size_t body_bytes = 0;
 };
