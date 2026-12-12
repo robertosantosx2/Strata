@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <array>
+#include <chrono>
 #include <atomic>
 #include <cstring>
 #include <filesystem>
@@ -220,7 +221,8 @@ int main() {
     while ((gguf_bytes.size() & 31u) != 0) gguf_bytes.push_back(0);
     const size_t fixture_data_start = gguf_bytes.size();
     for (size_t i = 0; i < 464; ++i) gguf_bytes.push_back(static_cast<uint8_t>((i * 13u + 7u) & 0xffu));
-    const auto fixture_path = std::filesystem::temp_directory_path() / "strata-ink-cold-source-fixture.gguf";
+    const auto fixture_tag = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto fixture_path = std::filesystem::temp_directory_path() / ("strata-ink-cold-source-fixture-" + fixture_tag + ".gguf");
     {
         std::ofstream fixture_file(fixture_path, std::ios::binary | std::ios::trunc);
         CHECK(fixture_file.good());
