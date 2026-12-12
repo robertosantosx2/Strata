@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import math
 import struct
@@ -19,6 +20,14 @@ def read_exact(stream, size: int) -> bytes:
     if len(data) != size:
         raise ValueError(f"truncated trace: expected {size} bytes, got {len(data)}")
     return data
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def inspect(path: Path) -> dict:
@@ -109,9 +118,24 @@ def inspect(path: Path) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path, help="path written by STRATA_QWEN4_ORACLE_TRACE")
+    parser.add_argument("--model", type=Path, help="model file to hash into the provenance manifest")
+    parser.add_argument("--pack", type=Path, help="native pack file to hash into the provenance manifest")
+    parser.add_argument("--manifest", type=Path, help="write validation and SHA-256 provenance JSON")
     args = parser.parse_args()
+    if args.manifest is not None and (args.model is None or args.pack is None):
+        parser.error("--manifest requires both --model and --pack")
     try:
         result = inspect(args.trace)
+        if args.manifest is not None:
+            result["provenance"] = {
+                "trace": {"name": args.trace.name, "bytes": args.trace.stat().st_size,
+                          "sha256": sha256_file(args.trace)},
+                "model": {"name": args.model.name, "bytes": args.model.stat().st_size,
+                          "sha256": sha256_file(args.model)},
+                "pack": {"name": args.pack.name, "bytes": args.pack.stat().st_size,
+                         "sha256": sha256_file(args.pack)},
+            }
+            args.manifest.write_text(json.dumps(result, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
     except (OSError, ValueError, struct.error) as exc:
         print(f"trace validation failed: {exc}", file=sys.stderr)
         return 2
