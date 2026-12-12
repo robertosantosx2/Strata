@@ -2,6 +2,7 @@
 #include "ink_gguf_cold_store.hpp"
 
 #include <cstdint>
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <filesystem>
