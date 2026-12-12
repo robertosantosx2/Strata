@@ -169,12 +169,18 @@ inline bool make_ink_cold_gguf_raw_desc(
     }
     if (gu_total > (std::numeric_limits<size_t>::max)() - header_bytes)
         return fail("gate/up destination overflow");
-    if (dn_offset < header_bytes + gu_total || (dn_offset & 31u) != 0)
-        return fail("down offset must be 32-byte aligned after gate/up");
-    if ((body_bytes & 31u) != 0)
-        return fail("GGUF_RAW body size must be 32-byte aligned");
+    if (gu_total > (std::numeric_limits<size_t>::max)() - header_bytes - 31u)
+        return fail("down offset alignment overflow");
+    const size_t expected_dn_offset = (header_bytes + gu_total + 31u) & ~size_t(31u);
+    if (dn_offset != expected_dn_offset)
+        return fail("down offset does not match canonical GGUF_RAW alignment");
     if (down.span.dst_off != dn_offset)
         return fail("down slice destination mismatch");
+    if (down.span.bytes > (std::numeric_limits<size_t>::max)() - dn_offset - 31u)
+        return fail("GGUF_RAW body size overflow");
+    const size_t expected_body_bytes = (dn_offset + down.span.bytes + 31u) & ~size_t(31u);
+    if (body_bytes != expected_body_bytes)
+        return fail("body size does not match canonical GGUF_RAW tail alignment");
 
     InkColdSourceDesc candidate{};
     candidate.body_bytes = body_bytes;
