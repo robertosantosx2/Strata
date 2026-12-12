@@ -104,7 +104,8 @@ inline bool validate_ink_cold_source_desc(
         const auto& a = desc.spans[i];
         if (a.bytes == 0) continue;
         any = true;
-        if (a.source_id >= source_sizes.size()) return fail("source id out of range");
+        if (a.source_id > static_cast<uint32_t>((std::numeric_limits<int>::max)()) ||
+            a.source_id >= source_sizes.size()) return fail("source id out of range");
         if (!ink_cold_source_range_fits(a.source_off, a.bytes, source_sizes[a.source_id]))
             return fail("source range out of bounds");
         if (a.dst_off > desc.body_bytes || a.bytes > desc.body_bytes - a.dst_off)
@@ -168,8 +169,12 @@ inline bool make_ink_cold_gguf_raw_desc(
             return fail("gate/up size overflow");
         gu_total += up->span.bytes;
     }
+    if (gu_total > (std::numeric_limits<size_t>::max)() - header_bytes)
+        return fail("gate/up destination overflow");
     if (dn_offset < header_bytes + gu_total || (dn_offset & 31u) != 0)
         return fail("down offset must be 32-byte aligned after gate/up");
+    if ((body_bytes & 31u) != 0)
+        return fail("GGUF_RAW body size must be 32-byte aligned");
     if (down.span.dst_off != dn_offset)
         return fail("down slice destination mismatch");
 
