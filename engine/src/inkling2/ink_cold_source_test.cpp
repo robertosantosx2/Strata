@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "ink_cold_source.hpp"
+#include "ink_gguf_cold_store.hpp"
 
 #include <cstdint>
+#include <atomic>
+#include <cstring>
 #include <cstdio>
 #include <limits>
 #include <string>
@@ -122,5 +124,64 @@ int main() {
     invalid.body_bytes = 256;
     CHECK(!validate_ink_cold_source_desc(invalid, shards, &error));
     CHECK(error == "descriptor has no payload spans");
+    // End-to-end scheduler/ring check: three source spans (including two shards),
+    // exact 32-byte header copy, duplicate-demand coalescing, and propagated I/O failure.
+    std::vector<std::vector<uint8_t>> source_data(2, std::vector<uint8_t>(128));
+    for (size_t shard = 0; shard < source_data.size(); ++shard)
+        for (size_t i = 0; i < source_data[shard].size(); ++i)
+            source_data[shard][i] = static_cast<uint8_t>((shard * 71 + i) & 0xff);
+    InkColdSourceDesc runtime_desc{};
+    runtime_desc.body_bytes = 96;
+    for (size_t i = 0; i < runtime_desc.header.size(); ++i)
+        runtime_desc.header[i] = static_cast<uint8_t>(0xa0 + i);
+    runtime_desc.spans[0] = {0, 10, 32, 16};
+    runtime_desc.spans[1] = {1, 20, 48, 16};
+    runtime_desc.spans[2] = {1, 50, 64, 16};
+    std::atomic<int> read_calls{0};
+    auto reader = [&source_data, &read_calls](int source_id, uint64_t off, uint8_t* dst, size_t bytes) {
+        if (source_id < 0 || static_cast<size_t>(source_id) >= source_data.size()) return false;
+        const auto& src = source_data[static_cast<size_t>(source_id)];
+        if (off > src.size() || bytes > src.size() - static_cast<size_t>(off)) return false;
+        std::memcpy(dst, src.data() + static_cast<size_t>(off), bytes);
+        read_calls.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    };
+    InkGgufColdStore runtime_store;
+    std::string runtime_error;
+    CHECK(runtime_store.open({runtime_desc}, {128, 128}, 128, 8 * 128, 2, reader, runtime_error));
+    int slot_a = -1, slot_b = -1;
+    const uint8_t* body_a = runtime_store.demand_begin(0, 0, 1, slot_a);
+    const uint8_t* body_b = runtime_store.demand_begin(0, 0, 1, slot_b);
+    CHECK(body_a && body_b && body_a == body_b && slot_a == slot_b);
+    CHECK(runtime_store.wait_all(slot_a));
+    CHECK(std::memcmp(body_a, runtime_desc.header.data(), runtime_desc.header.size()) == 0);
+    CHECK(std::memcmp(body_a + 32, source_data[0].data() + 10, 16) == 0);
+    CHECK(std::memcmp(body_a + 48, source_data[1].data() + 20, 16) == 0);
+    CHECK(std::memcmp(body_a + 64, source_data[1].data() + 50, 16) == 0);
+    CHECK(read_calls.load(std::memory_order_relaxed) == 3);
+    runtime_store.unpin_slot(slot_a);
+    runtime_store.unpin_slot(slot_b);
+    runtime_store.close();
+
+    InkColdSourceDesc failing_desc = runtime_desc;
+    failing_desc.spans[2].source_off = 120; // deliberately outside the source range
+    InkGgufColdStore failing_store;
+    auto failing_reader = [&source_data](int source_id, uint64_t off, uint8_t* dst, size_t bytes) {
+        if (source_id == 1 && off == 120) return false;
+        if (source_id < 0 || static_cast<size_t>(source_id) >= source_data.size()) return false;
+        const auto& src = source_data[static_cast<size_t>(source_id)];
+        if (off > src.size() || bytes > src.size() - static_cast<size_t>(off)) return false;
+        std::memcpy(dst, src.data() + static_cast<size_t>(off), bytes);
+        return true;
+    };
+    CHECK(failing_store.open({failing_desc}, {128, 128}, 128, 8 * 128, 2, failing_reader, runtime_error));
+    int failing_slot = -1;
+    CHECK(failing_store.demand_begin(0, 0, 1, failing_slot) != nullptr);
+    CHECK(!failing_store.wait_all(failing_slot));
+    failing_store.unpin_slot(failing_slot);
+    failing_store.close();
+
+    InkGgufColdStore undersized_store;
+    CHECK(!undersized_store.open({runtime_desc}, {128, 128}, 128, 7 * 128, 1, reader, runtime_error));
+
     return 0;
-}
