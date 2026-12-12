@@ -8,7 +8,7 @@
 #include <vector>
 
 #define CHECK(expr) do { if (!(expr)) { \
-    std::fprintf(stderr, "FAIL line %d: %s", __LINE__, #expr); std::fputc('\\n', stderr); return 1; \
+    std::fprintf(stderr, "FAIL line %d: %s", __LINE__, #expr); std::fputc(10, stderr); return 1; \
 } } while (0)
 
 int main() {
