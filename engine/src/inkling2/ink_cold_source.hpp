@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "strata/artifact/gguf_reader.hpp"
+
 namespace ink2 {
 
 // A byte range in an immutable source (GGUF shard index + absolute file offset)
@@ -26,6 +28,54 @@ struct InkColdSourceDesc {
     std::array<InkColdSourceSpan, 3> spans{};
     size_t body_bytes = 0;
 };
+
+struct InkColdTensorSlice {
+    InkColdSourceSpan span{};
+    size_t tensor_payload_bytes = 0;
+};
+
+// Derive one expert's byte slice from GGUF tensor metadata. The caller supplies
+// the loader's already-established per-expert stride; this helper independently
+// verifies that it partitions the complete tensor payload and that the resulting
+// absolute file range remains inside the owning shard.
+inline bool make_ink_cold_tensor_slice(
+    const strata::TensorInfo& tensor,
+    uint32_t source_id,
+    uint64_t data_start,
+    uint64_t file_size,
+    size_t expert_index,
+    size_t expert_stride,
+    size_t dst_off,
+    InkColdTensorSlice& out,
+    std::string* error = nullptr) {
+    auto fail = [&](const char* why) {
+        if (error) *error = why;
+        return false;
+    };
+    const uint64_t payload = strata::tensor_payload_bytes(tensor);
+    if (payload == 0 || payload > (std::numeric_limits<size_t>::max)())
+        return fail("invalid tensor payload geometry");
+    if (expert_stride == 0 || payload % expert_stride != 0)
+        return fail("expert stride does not partition tensor payload");
+    const size_t count = static_cast<size_t>(payload / expert_stride);
+    if (expert_index >= count) return fail("expert index out of range");
+    if (tensor.offset > (std::numeric_limits<uint64_t>::max)() - data_start)
+        return fail("tensor absolute offset overflow");
+    const uint64_t tensor_abs = data_start + tensor.offset;
+    if (expert_index > (std::numeric_limits<uint64_t>::max)() / expert_stride)
+        return fail("expert source offset overflow");
+    const uint64_t relative = static_cast<uint64_t>(expert_index) * expert_stride;
+    if (relative > (std::numeric_limits<uint64_t>::max)() - tensor_abs)
+        return fail("expert source offset overflow");
+    const uint64_t absolute = tensor_abs + relative;
+    if (!ink_cold_source_range_fits(tensor_abs, static_cast<size_t>(payload), file_size) ||
+        !ink_cold_source_range_fits(absolute, expert_stride, file_size))
+        return fail("tensor payload outside shard");
+    out.span = {source_id, absolute, dst_off, expert_stride};
+    out.tensor_payload_bytes = static_cast<size_t>(payload);
+    if (error) error->clear();
+    return true;
+}
 
 inline bool ink_cold_source_range_fits(uint64_t off, size_t bytes, uint64_t limit) noexcept {
     return off <= limit && static_cast<uint64_t>(bytes) <= limit - off;
