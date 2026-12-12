@@ -164,10 +164,10 @@ int main() {
     runtime_store.close();
 
     InkColdSourceDesc failing_desc = runtime_desc;
-    failing_desc.spans[2].source_off = 120; // deliberately outside the source range
+    failing_desc.spans[2].source_off = 100; // valid range; the injected reader reports an I/O failure
     InkGgufColdStore failing_store;
     auto failing_reader = [&source_data](int source_id, uint64_t off, uint8_t* dst, size_t bytes) {
-        if (source_id == 1 && off == 120) return false;
+        if (source_id == 1 && off == 100) return false;
         if (source_id < 0 || static_cast<size_t>(source_id) >= source_data.size()) return false;
         const auto& src = source_data[static_cast<size_t>(source_id)];
         if (off > src.size() || bytes > src.size() - static_cast<size_t>(off)) return false;
