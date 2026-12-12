@@ -47,7 +47,6 @@ inline bool make_ink_cold_tensor_slice(
     uint64_t file_size,
     size_t expert_index,
     size_t expected_experts,
-    size_t expert_stride,
     size_t dst_off,
     InkColdTensorSlice& out,
     std::string* error = nullptr) {
@@ -58,10 +57,14 @@ inline bool make_ink_cold_tensor_slice(
     const uint64_t payload = strata::tensor_payload_bytes(tensor);
     if (payload == 0 || payload > (std::numeric_limits<size_t>::max)())
         return fail("invalid tensor payload geometry");
-    if (expected_experts == 0 || expert_stride == 0 ||
-        expected_experts > (std::numeric_limits<uint64_t>::max)() / expert_stride ||
-        payload != static_cast<uint64_t>(expected_experts) * static_cast<uint64_t>(expert_stride))
-        return fail("expert stride/count does not partition tensor payload");
+    if (expected_experts == 0 || tensor.shape.empty() ||
+        tensor.shape.back() != expected_experts ||
+        payload % expected_experts != 0)
+        return fail("expert axis/count does not partition tensor payload");
+    const uint64_t stride64 = payload / expected_experts;
+    if (stride64 == 0 || stride64 > (std::numeric_limits<size_t>::max)())
+        return fail("invalid per-expert tensor stride");
+    const size_t expert_stride = static_cast<size_t>(stride64);
     if (expert_index >= expected_experts) return fail("expert index out of range");
     if (tensor.offset > (std::numeric_limits<uint64_t>::max)() - data_start)
         return fail("tensor absolute offset overflow");
