@@ -25,7 +25,7 @@
 
 #include "ink_batch.h"
 #include "ink_safetensors_loader.h"
-#include "ink_cold_source.hpp"
+#include "ink_gguf_cold_store.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/artifact/strata_reader.hpp"
 #include "strata/core/ink_dspark_layout.hpp"
@@ -320,6 +320,8 @@ inline bool extract_gguf_tokenizer_json(const std::string& shard0_path, std::str
 
 struct GgufAdapter {
     std::unique_ptr<strata::GgufModel> model;
+    // Declared after model so destruction joins the source reader before GGUF shards close.
+    std::unique_ptr<InkGgufColdStore> cold_store;
     std::unique_ptr<strata::GgufModel> dspark_gguf;
     bool has_dspark_st = false;
     SafetensorsShard dspark_st;
@@ -438,6 +440,59 @@ struct GgufAdapter {
         const auto& shard = model->shard(static_cast<size_t>(source_id));
         if (!ink_cold_source_range_fits(offset, bytes, shard.file_size())) return false;
         return shard.pread_at(offset, dst, bytes);
+    }
+
+    // Build an adapter-owned demand-only GGUF ring. Keys are stable linear
+    // (layer * experts + expert) indices; zero descriptors retain resident/repack
+    // experts at their original keys. The reader captures the GgufModel pointee,
+    // whose lifetime is extended by this adapter-owned cold_store member.
+    bool open_cold_store(size_t max_expert_bytes, size_t budget_bytes, int n_readers,
+                         std::string& err,
+                         InkGgufColdStore::AllocFn alloc_fn = nullptr,
+                         InkGgufColdStore::FreeFn free_fn = nullptr) {
+        if (!model || layers.empty()) { err = "GGUF source model/layers are not open"; return false; }
+        const size_t n_experts = layers.front().gate_scale.size();
+        if (n_experts == 0 || layers.size() > std::numeric_limits<size_t>::max() / n_experts) {
+            err = "GGUF cold-store expert geometry is invalid"; return false;
+        }
+        for (const auto& layer : layers) {
+            if (layer.gate_scale.size() != n_experts ||
+                layer.up_scale.size() != n_experts || layer.dn_scale.size() != n_experts) {
+                err = "GGUF cold-store layers have inconsistent expert counts"; return false;
+            }
+        }
+
+        std::vector<uint64_t> source_sizes;
+        source_sizes.reserve(model->size());
+        for (size_t source_id = 0; source_id < model->size(); ++source_id)
+            source_sizes.push_back(model->shard(source_id).file_size());
+
+        std::vector<InkColdSourceDesc> descs(layers.size() * n_experts);
+        for (size_t layer = 0; layer < layers.size(); ++layer) {
+            if (layers[layer].is_nvfp4_to_sf4) continue; // conversion-dependent experts remain resident
+            for (size_t expert = 0; expert < n_experts; ++expert) {
+                const size_t key = layer * n_experts + expert;
+                if (!make_cold_source_desc(static_cast<int>(layer), expert, n_experts,
+                                           descs[key], err)) return false;
+            }
+        }
+
+        auto* const gm = model.get();
+        auto reader = [gm](int source_id, uint64_t offset, uint8_t* dst, size_t bytes) -> bool {
+            if (!gm || source_id < 0 || static_cast<size_t>(source_id) >= gm->size() || (!dst && bytes != 0))
+                return false;
+            const auto& shard = gm->shard(static_cast<size_t>(source_id));
+            if (!ink_cold_source_range_fits(offset, bytes, shard.file_size())) return false;
+            return shard.pread_at(offset, dst, bytes);
+        };
+
+        auto candidate = std::make_unique<InkGgufColdStore>();
+        if (!candidate->open(std::move(descs), source_sizes, max_expert_bytes, budget_bytes,
+                             n_readers, std::move(reader), err,
+                             std::move(alloc_fn), std::move(free_fn))) return false;
+        cold_store = std::move(candidate);
+        err.clear();
+        return true;
     }
 
     bool read_tensor_f32(const strata::GgufModel& gm, const std::string& name, std::vector<float>& out, std::string& err) const {
