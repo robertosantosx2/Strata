@@ -392,6 +392,8 @@ struct GgufAdapter {
         if (gu_slice.span.bytes != lm.gu_stride)
             return fail("GGUF gate/up stride disagrees with loader metadata");
         if (up) {
+            if (lm.gu_stride > (std::numeric_limits<size_t>::max)() - 32u)
+                return fail("GGUF gate/up destination offset overflow");
             if (!make_ink_cold_tensor_slice(*model, *up, expert_index, expected_experts,
                                             32 + lm.gu_stride, up_slice, &err))
                 return false;
@@ -410,6 +412,18 @@ struct GgufAdapter {
             return false;
         err.clear();
         return true;
+    }
+
+    // Scheduler ReadChunkFn adapter. Keep this GgufAdapter (and its GgufModel) alive
+    // until all queued demand reads have completed. POSIX uses pread; Windows reads
+    // from the existing mapping. This is not O_DIRECT and does not promise bounded
+    // OS page-cache residency.
+    bool read_cold_source_chunk(int source_id, uint64_t offset, void* dst, size_t bytes) const {
+        if (!model || source_id < 0 || static_cast<size_t>(source_id) >= model->size() || (!dst && bytes != 0))
+            return false;
+        const auto& shard = model->shard(static_cast<size_t>(source_id));
+        if (!ink_cold_source_range_fits(offset, bytes, shard.file_size())) return false;
+        return shard.pread_at(offset, dst, bytes);
     }
 
     bool read_tensor_f32(const strata::GgufModel& gm, const std::string& name, std::vector<float>& out, std::string& err) const {
