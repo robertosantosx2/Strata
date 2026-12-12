@@ -70,10 +70,17 @@ int main() {
     CHECK(assembled.spans[2].dst_off == 160);
 
     InkColdTensorSlice fused_slice{{0, 512, 32, 128}, 512};
-    down_slice.span.dst_off = 224;
-    CHECK(make_ink_cold_gguf_raw_desc(fused_slice, nullptr, down_slice, true, 224, 320,
+    down_slice.span.dst_off = 160;
+    CHECK(make_ink_cold_gguf_raw_desc(fused_slice, nullptr, down_slice, true, 160, 256,
                                       shards, assembled, &error));
     CHECK(assembled.spans[0].bytes == 128 && assembled.spans[1].bytes == 0);
+    CHECK(assembled.spans[2].dst_off == 160);
+    CHECK(!make_ink_cold_gguf_raw_desc(fused_slice, nullptr, down_slice, true, 224, 320,
+                                       shards, assembled, &error));
+    CHECK(error == "down offset does not match canonical GGUF_RAW alignment");
+    CHECK(!make_ink_cold_gguf_raw_desc(fused_slice, nullptr, down_slice, true, 160, 288,
+                                       shards, assembled, &error));
+    CHECK(error == "body size does not match canonical GGUF_RAW tail alignment");
     CHECK(!make_ink_cold_gguf_raw_desc(gate_slice, nullptr, down_slice, false, 224, 320,
                                        shards, assembled, &error));
     CHECK(error == "fused gate/up slice mismatch");
