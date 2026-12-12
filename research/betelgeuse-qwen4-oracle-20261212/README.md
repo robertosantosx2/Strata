@@ -1,0 +1,155 @@
+# Betelgeuse → STRATA Qwen4: learned expert Oracle and prefetch research
+
+**Status:** remote code audit + RFC; no runtime code changed.  
+**Date:** 2026-12-12  
+**Target branch:** `docs/qwen4-omp-mtp-msi-experiment-2026-12-08` at `a763751573446fdccbdb33922fc8bed6ca00f166`.  
+**Research branch base:** the target branch above.  
+**MSI reference:** i7-12650H, 16 GiB RAM, RTX 3050 Laptop 4 GiB SM86, AVX2 + AVX-VNNI.
+
+## 1. Research question
+
+Can a small, model-specific CPU Routing Oracle anticipate Qwen4-35B-A3B's **future nonresident expert IDs** early enough to warm their host pages or bounded staging buffers before exact routing requests them, reducing exposed NVMe/page-fault/H2D latency without changing the model's exact route?
+
+The exact Qwen4 router remains authoritative. The predictor is advisory and may only influence speculative data movement or, in a later experiment, cache admission priority. It must not change top-16 IDs, sigmoid probabilities, selection bias, routed weights, output values, sampling or tokens.
+
+## 2. Exact target and model shape
+
+The audited target is the Qwen4 implementation on branch `a7637515...`, not the older `main` branch at `c234774...`. Its key Qwen4 files have identical Git blob SHAs to `alesha-pro/Strata@6328e2f...`:
+
+- `engine/include/strata/hy4flash_gguf/expert_heat.hpp`: `12b3c17b835fbafd54c129c56b002ec40e586d5b`
+- `engine/include/strata/hy4flash_gguf/pcie_model.hpp`: `61590b9bae80d0474bedc596d812421ab2c9a2c2`
+- `engine/src/hy4flash_gguf/own/router.cu`: `ded6c1c11c5d9b581d38f764481b3476109a82ff`
+- `engine/src/hy4flash_gguf/forward.cu`: `300aec01fbfd65ceed44deea243eb8bad2ec2ebf`
+- `engine/src/hy4flash_gguf/engine.cpp`: `72d519f4553601133b9352a4b50a88366792782e`
+
+Qwen4-35B-A3B's documented trunk is 40 blocks (the file has 41 including the MTP block), with a 40 × 256 expert profile. The native router uses sigmoid probabilities plus selection bias and selects top-16. Geometry is read from GGUF metadata; instrumentation must use `Geometry` and per-block specs rather than hard-coded dimensions.
+
+## 3. What STRATA already does (Qwen4 path)
+
+### 3.1 Exact router
+
+- `engine/src/hy4flash_gguf/own/router.cu`: CUDA sigmoid gate + selection bias, deterministic top-16 selection and normalized routed weights.
+- Exact IDs and weights are produced on GPU; host-visible route callbacks are optional diagnostics.
+
+### 3.2 Residency and current-layer miss pipeline
+
+- `engine/src/hy4flash_gguf/forward.cu`: `ExpertSlices` owns per-block pools, resident slot maps, CLOCK/hot admission, pinned staging, mmap/pread sources, a separate CUDA copy stream and asynchronous producer/worker paths.
+- `plan_slots()` receives the exact IDs for the current block, accounts hits/misses and assigns slots. `stage_async()` then reads the selected expert's gate/up/down planes and uploads them.
+- The current pipeline is demand-driven: it stages experts after the exact route IDs for that block are available. No future-layer learned expert prefetch was found in the audited path.
+- `ExpertSlices::kWays = 16`; staging has three planes per way. Do not consume these buffers speculatively without a separate bounded ownership protocol.
+
+### 3.3 Existing cache policy and CPU/GPU placement
+
+- `ExpertHeat` is an exact online frequency signal, not a predictor. It observes already-selected expert IDs, halves scores every 100 processed tokens, samples up to 32 candidate slots for victim choice, and admits only when the incoming expert's score beats the least-hot candidate.
+- `PcieModel` is an adaptive cost fit for splitting current misses between CPU and GPU. It learns CPU and GPU service-time models from observed layers and chooses the number of GPU misses. It predicts placement cost, not future expert IDs.
+- `DenseResidency` reports tier hits/misses, H2D/D2D bytes and CPU-computed misses/result bytes.
+
+These are valuable owners and baselines. Do not introduce a second cache, a second residency map or another CPU/GPU split controller.
+
+### 3.4 Existing route diagnostics
+
+- `HY4_FLASH_ROUTING_DUMP` in `engine/src/hy4flash_gguf/engine.cpp` writes text rows: step, block, then 16 expert IDs.
+- The callback copies IDs D2H synchronously. `forward.cu` synchronizes the CUDA stream before invoking `on_routing`; this diagnostic hook disables several optimized paths (for example async/window decode and graph-capture eligibility).
+- Use it only to obtain offline ground-truth traces, not for performance measurements or an always-on production collector.
+- The separate `FNX_ROUTE_TRACE` / `FNX_PREFETCH_PROBE` mechanisms belong to the Flash-Next split engine (48×512 or 64×512), not this Qwen4 path. They are not a Qwen4 baseline.
+- The generic `terminal/tools/collect_profile_traces.py --dump-routing` helper and its binary parser are a separate route format; compatibility with this Qwen4 executable has not been established. Do not merge formats by assumption.
+
+## 4. What Betelgeuse contributes
+
+Betelgeuse's CPU Routing Oracle is a small, model-specific INT8 predictor (AVX-VNNI path) that predicts future expert IDs from selected hidden-state taps. Its published Inkling weights/taps are model-specific and must not be reused for Qwen4.
+
+Transferable idea: learn the relationship between an earlier hidden-state tap and a later block's exact top-16 expert set, then use the prediction to move data earlier. Measure useful bytes and lead time, not just expert-ID accuracy.
+
+## 5. Proposed Qwen4 experiment
+
+### Stage A — offline ground truth and tap capture
+
+1. Use `HY4_FLASH_ROUTING_DUMP` only for exact target routes in a diagnostic run; record that it disables fast paths and adds synchronization.
+2. Identify one or more stable source taps in `forward.cu`. The current MoE call passes `f_cur_in` as the MatIn (the actual projection input), and route IDs are available in `LatentMoeTrace`.
+3. Capture selected tap vectors and future target block route IDs in an opt-in diagnostic mode. Keep the existing route dump unchanged.
+4. Capture model/pack hashes, block geometry, token index, source tap/block, target block, exact top-16 IDs/weights, expert bytes, residency/miss state and monotonic timestamps.
+5. Use bounded sampling and prompt/session-level train/validation/sealed-test splits. No raw prompt text.
+
+The diagnostic route callback currently synchronizes; measure its impact and do not compare its throughput to the normal path. Prefer a new bounded ring + async writer for feature vectors, or use offline replay if a low-overhead tap cannot yet be guaranteed.
+
+### Stage B — predictor baselines
+
+Compare on the same held-out traces:
+
+1. Exact route (ground truth).
+2. Existing ExpertHeat / profile-frequency policy (residency baseline, not a predictor).
+3. Simple cross-layer linear/low-rank predictor.
+4. Betelgeuse-style INT8 MLP predictor, trained specifically for Qwen4 taps and 256 experts.
+
+Metrics:
+- top-16 recall and precision, per target block;
+- byte-weighted precision/recall for experts that were nonresident at prediction time;
+- useful predicted bytes and wasted bytes;
+- lead time distribution and percentage ready before demand;
+- predictor CPU latency, memory footprint and AVX-VNNI speed;
+- performance separated by cold/warm page cache and by cache capacity.
+
+A predictor that raises recall by predicting too many experts is not useful. Primary metric is useful nonresident bytes delivered before demand at a bounded byte budget.
+
+### Stage C — safe host-page prefetch
+
+First integration should warm the existing host file cache only, without reserving VRAM slots or changing cache ownership:
+
+- bounded candidate queue keyed by (model generation, block, expert);
+- priority by confidence × expert bytes × estimated deadline slack;
+- deduplication and cancellation on stale generation;
+- bounded bytes ahead and a hard CPU/IO budget;
+- exact route still performs ordinary `plan_slots()` and `stage_async()`;
+- if the predicted expert is not selected, it is simply an unused page-cache read; it must not alter residency.
+
+Audit the GGUF mapping/reader API before choosing `madvise`, `posix_fadvise`, `readahead` or an explicit pread worker. Do not add a new file descriptor or page-cache manager until the existing `Gguf` ownership is understood.
+
+### Stage D — optional pinned staging prefetch
+
+Only if Stage C shows a measurable cold-read bottleneck:
+
+- add a separate small staging pool; do not steal the existing 16 × 3 current-demand staging ways;
+- prefetch into host staging without allocating a VRAM slot;
+- at exact route time, late-bind a slot and promote a matching staging entry to the ordinary upload path;
+- stale predictions, evictions, duplicate tickets and cancellation must be safe.
+
+### Stage E — optional predictive cache admission
+
+Only after A-D pass: compare existing ExpertHeat eviction/admission with a future-use score. Keep exact observed heat separate from predicted heat; do not train or mutate exact heat with speculative routes. Never let predictions evict an expert currently claimed by a reader or in-flight kernel.
+
+## 6. Do not port these Betelgeuse ideas directly
+
+- **BasinKV:** Betelgeuse's located experiment is QSA-specific prefill/state capacity work, not generic Qwen4 KV tiering. Its separate NVMe overflow experiment shows severe decode slowdown (4K: 24.79→4.51 tok/s; 16K: 20.03→1.94 tok/s). Keep as capacity research only.
+- **DFlash2:** Qwen4 branch already has a DFlash2 integration and measurements; compare it to current behavior rather than porting Betelgeuse's implementation.
+- **MTP:** separate Qwen4 compatibility work exists (upstream PR #8891); do not conflate with expert routing prediction.
+- **MLA/CISA:** no initial integration; require independent correctness/retrieval evidence.
+
+## 7. MSI constraints
+
+- RTX 3050 4 GiB: do not reserve VRAM for speculative experts; Stage C is host-page-cache only.
+- 16 GiB RAM: cap outstanding prefetch bytes and pinned memory tightly; avoid a large resident copy of the model.
+- i7-12650H AVX-VNNI: candidate for CPU predictor inference, but benchmark against CPU contention from expert misses and data staging.
+- NVMe: prefetch only if measured cold page reads contribute to exposed latency. If experts are already warm in page cache, predictor may not help.
+- Use the exact Qwen4 GSQ-RCO IQ3_XXS checkpoint and pack for the eventual MSI comparison; preserve the model/pack hashes.
+
+## 8. Acceptance and stop conditions
+
+- No changes to exact route IDs/weights or output semantics.
+- Trace completeness, sampling and diagnostic overhead are reported.
+- Learned predictor must beat the best static/ExpertHeat baseline on a sealed set for useful nonresident bytes before demand.
+- Stage C must reduce measured cold-read stall or end-to-end decode latency without unacceptable wasted I/O, RAM pressure or CPU contention.
+- No improvement in warm-cache runs is acceptable if the cold-cache workload is the stated target, but the claim must be limited to that workload.
+- If the page cache is already warm, the predictor has insufficient lead time, or prefetch bytes exceed useful bytes by the agreed budget, stop.
+- Hardware speedup is not claimed until a controlled MSI A/B benchmark passes.
+
+## 9. References
+
+- Betelgeuse Oracle: https://github.com/Betelgeuse-AI/Betelgeuse/blob/main/docs/oracle.md
+- Betelgeuse research handover: https://github.com/Betelgeuse-AI/Betelgeuse/blob/main/docs/research-handover.md
+- STRATA Qwen4 branch: https://github.com/robertosantosx2/Strata/tree/docs/qwen4-omp-mtp-msi-experiment-2026-12-08
+- Qwen4 model recipe/results: https://github.com/robertosantosx2/Strata/blob/docs/qwen4-omp-mtp-msi-experiment-2026-12-08/docs/QWEN4_35B.md
+- ExpertHeat: https://github.com/robertosantosx2/Strata/blob/docs/qwen4-omp-mtp-msi-experiment-2026-12-08/engine/include/strata/hy4flash_gguf/expert_heat.hpp
+- PCIe cost model: https://github.com/robertosantosx2/Strata/blob/docs/qwen4-omp-mtp-msi-experiment-2026-12-08/engine/include/strata/hy4flash_gguf/pcie_model.hpp
+- Qwen4 expert staging and residency: https://github.com/robertosantosx2/Strata/blob/docs/qwen4-omp-mtp-msi-experiment-2026-12-08/engine/src/hy4flash_gguf/forward.cu
+- Qwen4 router: https://github.com/robertosantosx2/Strata/blob/docs/qwen4-omp-mtp-msi-experiment-2026-12-08/engine/src/hy4flash_gguf/own/router.cu
+- Qwen4 route dump: https://github.com/robertosantosx2/Strata/blob/docs/qwen4-omp-mtp-msi-experiment-2026-12-08/engine/src/hy4flash_gguf/engine.cpp
