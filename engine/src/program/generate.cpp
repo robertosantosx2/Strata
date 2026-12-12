@@ -1600,6 +1600,7 @@ struct Drive {
     int64_t oracle_trace_pos = -1;
     int64_t oracle_trace_n_embd = 0;
     int64_t oracle_trace_n_expert = 0;
+    int64_t oracle_trace_n_layers = 0;
     int64_t oracle_trace_k = 0;
     bool oracle_trace_header = false;
     bool oracle_trace_window = false;
@@ -1666,7 +1667,7 @@ void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, int
                 const char magic[8] = {'Q','4','O','R','C','L','0','1'};
                 const uint32_t header[6] = {1u, 0x01020304u, (uint32_t) t->oracle_trace_n_embd,
                     (uint32_t) t->oracle_trace_n_expert, (uint32_t) k,
-                    (uint32_t) strata::core::kCompiledGeometry.n_layers};
+                    (uint32_t) t->oracle_trace_n_layers};
                 if (std::fwrite(magic, 1, sizeof magic, t->oracle_trace) != sizeof magic ||
                     std::fwrite(header, sizeof header, 1, t->oracle_trace) != 1) {
                     t->oracle_trace_disabled = true;
@@ -1682,7 +1683,7 @@ void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, int
             const uint64_t pos_u = (uint64_t) t->oracle_trace_pos;
             const uint32_t embd_u = (uint32_t) t->oracle_trace_n_embd;
             const uint32_t k_u = (uint32_t) k;
-            const bool shape_ok = layer >= 0 && layer < strata::core::kCompiledGeometry.n_layers &&
+            const bool shape_ok = layer >= 0 && layer < t->oracle_trace_n_layers &&
                 k == t->oracle_trace_k && t->oracle_trace_pos >= 0;
             if (!shape_ok || record_bytes > t->oracle_trace_cap - t->oracle_trace_bytes) {
                 t->oracle_trace_disabled = true;
@@ -10547,6 +10548,7 @@ int main(int argc, char** argv) {
             drive.oracle_trace_path = oracle_path;
             drive.oracle_trace_n_embd = g.n_embd;
             drive.oracle_trace_n_expert = g.n_expert;
+            drive.oracle_trace_n_layers = g.n_layers;
             std::fprintf(stderr, "strata generate: Qwen4 Oracle trace enabled: %s (cap 64 MiB; one-token linear decode windows only)\n",
                          oracle_path);
         }
