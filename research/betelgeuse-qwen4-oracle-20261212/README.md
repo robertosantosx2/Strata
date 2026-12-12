@@ -339,7 +339,7 @@ Implementation branch: `research/betelgeuse-qwen4-oracle-generic-20261213`, base
 - Each record stores layer, absolute 64-bit position, feature width, top-k width, the FP32 router-input row and exact expert IDs.
 - The writer is opt-in, host-side, checked, and capped at 64 MiB. It does not alter `--dump-routing`.
 - Format: `Q4ORCL01`, version 1, endian marker, `n_embd`, `n_experts`, `top_k`, `n_layers`; each record uses `uint32 layer, uint64 position, uint32 n_embd, uint32 top_k, float[n_embd], int32[top_k]`.
-- Validator: `terminal/tools/inspect_qwen4_oracle_trace.py`; checks header/geometry, record truncation and shapes, layer and expert bounds, finite features, monotonic positions, and duplicate layer-position pairs.
+- Validator: `terminal/tools/inspect_qwen4_oracle_trace.py`; checks header/geometry, record truncation and shapes, layer and expert bounds, finite features, monotonic positions, and duplicate layer-position pairs. Optional `--model`, `--pack`, and `--manifest` arguments produce a sidecar JSON with SHA-256 hashes for the trace, model, and pack.
 
 ### Current status
 
@@ -349,7 +349,8 @@ Implementation branch: `research/betelgeuse-qwen4-oracle-generic-20261213`, base
 - [x] Binary header/record layout cross-checked against the validator's struct schema.
 - [ ] Compile the generic CUDA target.
 - [ ] Run a short capture on the MSI and validate a non-empty trace.
-- [ ] Add model/pack SHA-256 sidecar manifest and compare capture-off/capture-on deterministic output.
+- [x] Add optional model/pack/trace SHA-256 provenance manifest generation to the validator.
+- [ ] Compare capture-off/capture-on deterministic output.
 - [ ] Gate B0 remains **NOT PASSED** until the MSI trace validates.
 
-No prompt text is serialized. Do not rerun the previous `HY4_FLASH_ORACLE_TRACE` command: the new variable and new generic-path binary are required.
+No prompt text is serialized. Example validation plus provenance: `python3 terminal/tools/inspect_qwen4_oracle_trace.py "$RUN/qwen4-oracle.bin" --model "$MODEL" --pack "$PACK/dense.bin" --manifest "$RUN/manifest.json"`. Do not rerun the previous `HY4_FLASH_ORACLE_TRACE` command: the new variable and new generic-path binary are required.
