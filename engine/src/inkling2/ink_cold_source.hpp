@@ -34,6 +34,8 @@ struct InkColdTensorSlice {
     size_t tensor_payload_bytes = 0;
 };
 
+inline bool ink_cold_source_range_fits(uint64_t off, size_t bytes, uint64_t limit) noexcept;
+
 // Derive one expert's byte slice from GGUF tensor metadata. The caller supplies
 // the loader's already-established per-expert stride; this helper independently
 // verifies that it partitions the complete tensor payload and that the resulting
@@ -44,6 +46,7 @@ inline bool make_ink_cold_tensor_slice(
     uint64_t data_start,
     uint64_t file_size,
     size_t expert_index,
+    size_t expected_experts,
     size_t expert_stride,
     size_t dst_off,
     InkColdTensorSlice& out,
@@ -55,10 +58,11 @@ inline bool make_ink_cold_tensor_slice(
     const uint64_t payload = strata::tensor_payload_bytes(tensor);
     if (payload == 0 || payload > (std::numeric_limits<size_t>::max)())
         return fail("invalid tensor payload geometry");
-    if (expert_stride == 0 || payload % expert_stride != 0)
-        return fail("expert stride does not partition tensor payload");
-    const size_t count = static_cast<size_t>(payload / expert_stride);
-    if (expert_index >= count) return fail("expert index out of range");
+    if (expected_experts == 0 || expert_stride == 0 ||
+        expected_experts > (std::numeric_limits<uint64_t>::max)() / expert_stride ||
+        payload != static_cast<uint64_t>(expected_experts) * static_cast<uint64_t>(expert_stride))
+        return fail("expert stride/count does not partition tensor payload");
+    if (expert_index >= expected_experts) return fail("expert index out of range");
     if (tensor.offset > (std::numeric_limits<uint64_t>::max)() - data_start)
         return fail("tensor absolute offset overflow");
     const uint64_t tensor_abs = data_start + tensor.offset;
