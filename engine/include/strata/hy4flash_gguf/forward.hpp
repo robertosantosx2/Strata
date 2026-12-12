@@ -77,6 +77,11 @@ struct ForwardOptions {
     void (*on_attn)(int block, const float* kqv, void* user) = nullptr;
     /// Called with the block's routed expert ids on the device, [top_k, n_tok], for the blocks that route.
     void (*on_routing)(int block, const int32_t* ids, void* user) = nullptr;
+    /// Diagnostic-only Qwen4 Oracle trace. Pointers are device memory and valid only during the callback;
+    /// features are FP32 [n_embd, n_tok], ids are [top_k, n_tok]. Called only for single-token rows (n_tok=1).
+    /// Enabling this hook synchronizes the forward stream and disables graph/async fast paths.
+    void (*on_oracle_trace)(int block, int position, int n_embd, int n_experts, int top_k,
+                            const float* features, const int32_t* ids, void* user) = nullptr;
     void* user = nullptr;
     /// Replace the state after each block with this (the model's own `l_out`), so no drift accumulates. A
     /// diagnostic: it attributes error per block instead of measuring the accumulation. nullptr = off.
