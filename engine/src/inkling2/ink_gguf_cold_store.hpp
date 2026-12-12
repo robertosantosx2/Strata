@@ -6,12 +6,14 @@
 #include "strata/core/ssd_stream_scheduler.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <new>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -47,6 +49,9 @@ public:
               FreeFn free_fn = nullptr) {
         close();
         if (!read_fn) { err = "InkGgufColdStore: missing source reader"; return false; }
+        if (static_cast<bool>(alloc_fn) != static_cast<bool>(free_fn)) {
+            err = "InkGgufColdStore: allocator and deallocator must be supplied together"; return false;
+        }
         if (max_expert_bytes == 0 || budget_bytes == 0) {
             err = "InkGgufColdStore: zero expert or ring budget"; return false;
         }
@@ -160,35 +165,36 @@ public:
         }
 
         for (int attempt = 0; attempt < 200; ++attempt) {
-            std::lock_guard<std::mutex> lock(mu_);
-            // Recheck after reacquiring the lock: another thread may have claimed it.
-            auto found = where_.find(key);
-            if (found != where_.end()) {
-                slot_index = found->second;
-                auto& slot = slots_[static_cast<size_t>(slot_index)];
-                ++slot.pin;
-                slot.tick = ++tick_;
-                out_slot = slot_index;
-                hits_.fetch_add(1, std::memory_order_relaxed);
-                return pool_ + static_cast<size_t>(slot_index) * slot_stride_;
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                // Recheck after reacquiring the lock: another thread may have claimed it.
+                auto found = where_.find(key);
+                if (found != where_.end()) {
+                    slot_index = found->second;
+                    auto& slot = slots_[static_cast<size_t>(slot_index)];
+                    ++slot.pin;
+                    slot.tick = ++tick_;
+                    out_slot = slot_index;
+                    hits_.fetch_add(1, std::memory_order_relaxed);
+                    return pool_ + static_cast<size_t>(slot_index) * slot_stride_;
+                }
+                slot_index = evict_lru_locked();
+                if (slot_index >= 0) {
+                    auto& slot = slots_[static_cast<size_t>(slot_index)];
+                    if (slot.key >= 0) where_.erase(slot.key);
+                    slot.key = key;
+                    slot.tick = ++tick_;
+                    slot.pin = 1;
+                    slot.io_active = 1;
+                    std::memcpy(pool_ + static_cast<size_t>(slot_index) * slot_stride_,
+                                desc.header.data(), desc.header.size());
+                    if (auto* state = sched_.slot_state(slot_index)) state->reset_for_load(key);
+                    where_[key] = slot_index;
+                    out_slot = slot_index;
+                    misses_.fetch_add(1, std::memory_order_relaxed);
+                }
             }
-            slot_index = evict_lru_locked();
-            if (slot_index >= 0) {
-                auto& slot = slots_[static_cast<size_t>(slot_index)];
-                if (slot.key >= 0) where_.erase(slot.key);
-                slot.key = key;
-                slot.tick = ++tick_;
-                slot.pin = 1;
-                slot.io_active = 1;
-                std::memcpy(pool_ + static_cast<size_t>(slot_index) * slot_stride_,
-                            desc.header.data(), desc.header.size());
-                if (auto* state = sched_.slot_state(slot_index)) state->reset_for_load(key);
-                where_[key] = slot_index;
-                out_slot = slot_index;
-                misses_.fetch_add(1, std::memory_order_relaxed);
-                break;
-            }
-            // lock is released at end of this iteration
+            if (slot_index >= 0) break;
             std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
         if (slot_index < 0) { out_slot = -1; return nullptr; }
