@@ -791,7 +791,7 @@ void SessionLoopScratch::free() {
 
 bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s, SessionGraphs& gr,
                   PoolFn pool, HitFn hits, void* user, bool overlap, void* stream, std::string& err,
-                  float* dump_layers, SessionLoopScratch* scratch) {
+                  float* dump_layers, SessionLoopScratch* scratch, bool trace_decode) {
     if (!gr.captured || gr.n != g.n_layers) { err = "session_loop: not captured"; return false; }
     if (gr.parts_dev == nullptr) { err = "session_loop: the graphs were captured without a parts buffer"; return false; }
     if (s.db == nullptr) { err = "session_loop: no doorbell; the loop has nothing to poll"; return false; }
@@ -799,6 +799,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
     cudaStream_t cs = (cudaStream_t) stream;
     s.flush_gdn_deferred(stream);
     const int64_t k = s.k;
+    const bool oracle_trace = trace_decode && g.family == ModelFamily::Qwen4Exp && qwen4_oracle_trace_enabled();
     const size_t parts_bytes = (size_t) k * g.n_embd * 4;
     ++gr.calls_total;
 
@@ -918,6 +919,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
             STRATA_SPIN_PAUSE();
         }
         strata_load_fence();   // the ring was seen: the GPU's x_f / ids / weights are read after it (a no-op on x86)
+        if (oracle_trace) qwen4_oracle_trace().record(l, pos, g, k, s.db->h_x_f, s.db->h_ids);
         if (mid_graph) ++gr.rings_mid_graph;
         // the window, from just before the launch to the instant the ring was seen
         const auto t_ring = std::chrono::steady_clock::now();
@@ -1128,7 +1130,7 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
 }
 
 bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s, TokenGraph& tg,
-                       PoolFn pool, void* user, float* y_miss_host, void* stream, std::string& err) {
+                       PoolFn pool, void* user, float* y_miss_host, void* stream, std::string& err, bool trace_decode) {
     if (!tg.captured) { err = "session_run_token: not captured"; return false; }
     if (y_miss_host != tg.y_src) { err = "session_run_token: the staging buffer is not the captured one"; return false; }
     cudaStream_t cs = (cudaStream_t) stream;
@@ -1145,7 +1147,7 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
     }();
     volatile uint32_t* const seq = s.db->h_seq;
     volatile uint32_t* const flag = s.db->h_flag;
-    const bool oracle_trace = g.family == ModelFamily::Qwen4Exp && qwen4_oracle_trace_enabled();
+    const bool oracle_trace = trace_decode && g.family == ModelFamily::Qwen4Exp && qwen4_oracle_trace_enabled();
     using Clock = std::chrono::steady_clock;
     for (int64_t l = 0; l < g.n_layers; ++l) {
         const uint32_t want = (uint32_t) (l + 1);
