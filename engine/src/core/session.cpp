@@ -919,7 +919,6 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
             STRATA_SPIN_PAUSE();
         }
         strata_load_fence();   // the ring was seen: the GPU's x_f / ids / weights are read after it (a no-op on x86)
-        if (oracle_trace) qwen4_oracle_trace().record(l, pos, g, k, s.db->h_x_f, s.db->h_ids);
         if (mid_graph) ++gr.rings_mid_graph;
         // the window, from just before the launch to the instant the ring was seen
         const auto t_ring = std::chrono::steady_clock::now();
@@ -930,6 +929,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
             err = "session_loop: layer " + std::to_string(l) + " ended without ringing";
             return false;
         }
+        if (oracle_trace) qwen4_oracle_trace().record(l, pos, g, k, s.db->h_x_f, s.db->h_ids);
 
         // ---- **THE GPU'S HALF GOES FIRST, SO IT RUNS WHILE THE CPU DOES ITS HALF.**  `Launch` only enqueues:
         // the quantize and the grouped expert kernel land on `main_cs` and the GPU starts on them immediately,
