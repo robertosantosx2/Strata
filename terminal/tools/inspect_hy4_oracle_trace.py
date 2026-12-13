@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate and summarize a HY4ORCL1 Qwen4 Oracle trace (stdlib only)."""
+"""Validate and summarize a HY4ORCL1 or Q4EXORC1 Qwen4 Oracle trace (stdlib only)."""
 from __future__ import annotations
 
 import argparse
@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 
-MAGIC = b"HY4ORCL1"
+MAGICS = {b"HY4ORCL1", b"Q4EXORC1"}
 ENDIAN_MARKER = 0x01020304
 
 
@@ -28,8 +28,9 @@ def inspect(path: Path) -> dict:
     positions: set[int] = set()
     records = invalid_ids = nonfinite = 0
     with path.open("rb") as stream:
-        if read_exact(stream, 8) != MAGIC:
-            raise ValueError("not a HY4ORCL1 trace")
+        magic = read_exact(stream, 8)
+        if magic not in MAGICS:
+            raise ValueError("not a HY4ORCL1 or Q4EXORC1 trace")
         raw = read_exact(stream, 20)
         little = struct.unpack("<5I", raw)
         if little[1] == ENDIAN_MARKER:
@@ -66,7 +67,7 @@ def inspect(path: Path) -> dict:
             positions.add(position)
             records += 1
     return {
-        "format": MAGIC.decode("ascii"),
+        "format": magic.decode("ascii"),
         "version": version,
         "endianness": "little" if endian == "<" else "big",
         "n_embd": n_embd,
@@ -89,7 +90,7 @@ def inspect(path: Path) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("trace", type=Path, help="path written by HY4_FLASH_ORACLE_TRACE")
+    parser.add_argument("trace", type=Path, help="path written by HY4_FLASH_ORACLE_TRACE or STRATA_QWEN4_ORACLE_TRACE")
     args = parser.parse_args()
     try:
         result = inspect(args.trace)
