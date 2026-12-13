@@ -395,7 +395,7 @@ struct SessionLoopScratch {
 
 bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s, SessionGraphs& gr,
                   PoolFn pool, HitFn hits, void* user, bool overlap, void* stream, std::string& err,
-                  float* dump_layers = nullptr, SessionLoopScratch* scratch = nullptr);
+                  float* dump_layers = nullptr, SessionLoopScratch* scratch = nullptr, bool trace_decode = false);
 
 // ================================ plan v0.3 P3: THE WHOLE TOKEN AS ONE GRAPH ================================
 //
@@ -444,7 +444,7 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
                            const float* y_miss_host, size_t parts_bytes, TokenGraph& tg, std::string& err,
                            const TokenHits* hits = nullptr);
 bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s, TokenGraph& tg,
-                       PoolFn pool, void* user, float* y_miss_host, void* stream, std::string& err);
+                       PoolFn pool, void* user, float* y_miss_host, void* stream, std::string& err, bool trace_decode = false);
 void token_graph_free(TokenGraph& tg);
 
 }  // namespace strata::core
