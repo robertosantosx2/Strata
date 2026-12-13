@@ -54,11 +54,11 @@ public:
         if (path == nullptr || path[0] == '\0') return;
         f_ = std::fopen(path, "wb");
         if (f_ == nullptr) {
-            std::fprintf(stderr, "STRATA_QWEN4_ORACLE_TRACE: cannot write %s\\n", path);
+            std::fprintf(stderr, "STRATA_QWEN4_ORACLE_TRACE: cannot write %s\n", path);
             stopped_ = true;
             return;
         }
-        std::fprintf(stderr, "STRATA_QWEN4_ORACLE_TRACE enabled path=%s max_bytes=%llu decode_only=1\\n",
+        std::fprintf(stderr, "STRATA_QWEN4_ORACLE_TRACE enabled path=%s max_bytes=%llu decode_only=1\n",
                      path, (unsigned long long)max_bytes_);
     }
 
@@ -66,7 +66,7 @@ public:
         if (f_ != nullptr) {
             std::fflush(f_);
             std::fclose(f_);
-            std::fprintf(stderr, "STRATA_QWEN4_ORACLE_TRACE records=%llu bytes=%llu stopped=%d\\n",
+            std::fprintf(stderr, "STRATA_QWEN4_ORACLE_TRACE records=%llu bytes=%llu stopped=%d\n",
                          (unsigned long long)records_, (unsigned long long)bytes_, stopped_ ? 1 : 0);
         }
     }
@@ -115,7 +115,7 @@ public:
 private:
     void stop(const char* reason) {
         stopped_ = true;
-        std::fprintf(stderr, "STRATA_QWEN4_ORACLE_TRACE stopped: %s\\n", reason);
+        std::fprintf(stderr, "STRATA_QWEN4_ORACLE_TRACE stopped: %s\n", reason);
     }
 
     std::FILE* f_ = nullptr;
