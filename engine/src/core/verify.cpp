@@ -23,6 +23,7 @@
 #endif
 #include "strata/core/remote_expert_opt.hpp"
 #include "strata/core/dma_batch.hpp"
+#include "strata/core/dma_submit.hpp"
 #include "strata/core/spec_prob.hpp"
 #include "strata/core/spec_proposal.hpp"
 #if defined(_WIN32)
@@ -5735,10 +5736,19 @@ void Verifier::fetch_dma(void* ctx, const uint8_t* const* src, int n, size_t byt
             if (dst2[i] != 0) { has_admit = true; break; }
     }
     if (batch_mode == 0 || has_admit) {
-        for (int i = 0; i < n; ++i) {
-            uint8_t* dst = (dst2 != nullptr && dst2[i] != 0) ? (uint8_t*) (uintptr_t) dst2[i] : (stage + (size_t) i * bytes);
-            cudaMemcpyAsync(dst, src[i], bytes, cudaMemcpyHostToDevice, v->copy_);
+        const cudaError_t submitted = strata::core::submit_expert_copies(
+            stage, dst2, src, n, bytes, cudaSuccess,
+            [&](uint8_t* dst, const uint8_t* from, size_t count) {
+                return cudaMemcpyAsync(dst, from, count, cudaMemcpyHostToDevice, v->copy_);
+            },
+            [&] { v->raise_flag_b_ordered(want); });
+        if (submitted != cudaSuccess) {
+            std::fprintf(stderr, "strata DMA: expert upload submission failed: %s\n", cudaGetErrorString(submitted));
+            std::fflush(stderr);
+            v->release_gpu_waits(5000);
+            std::abort();
         }
+        return;
     } else {
         const auto copied = strata::core::copy_expert_blobs(stage, src, n, bytes, v->copy_, batch_mode);
         if (copied != cudaSuccess) {
