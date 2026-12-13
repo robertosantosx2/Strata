@@ -124,7 +124,7 @@ private:
     static constexpr uint64_t max_bytes_ = 64ULL * 1024ULL * 1024ULL;
 };
 
-bool qwen4_oracle_trace_enabled() {
+bool qwen4_oracle_trace_requested() {
     static const bool enabled = [] {
         const char* path = std::getenv("STRATA_QWEN4_ORACLE_TRACE");
         return path != nullptr && path[0] != '\0';
@@ -138,6 +138,15 @@ Qwen4OracleTrace& qwen4_oracle_trace() {
 }
 
 }  // namespace
+
+bool qwen4_oracle_trace_enabled() {
+    return qwen4_oracle_trace_requested();
+}
+
+void qwen4_oracle_trace_record(int64_t layer, int64_t position, const ModelGeometry& g, int64_t top_k,
+                               const float* features, const int32_t* ids) {
+    if (qwen4_oracle_trace_requested()) qwen4_oracle_trace().record(layer, position, g, top_k, features, ids);
+}
 
 /// `NG_HIST` rows of `hc_dim` floats: the PLE conv's history, which is the ONLY PLE state that lives in the
 /// session arena.  The table and the weights are model-level and the caller owns them.
@@ -799,7 +808,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
     cudaStream_t cs = (cudaStream_t) stream;
     s.flush_gdn_deferred(stream);
     const int64_t k = s.k;
-    const bool oracle_trace = trace_decode && g.family == ModelFamily::Qwen4Exp && qwen4_oracle_trace_enabled();
+    const bool oracle_trace = trace_decode && g.family == ModelFamily::Qwen4Exp && qwen4_oracle_trace_requested();
     const size_t parts_bytes = (size_t) k * g.n_embd * 4;
     ++gr.calls_total;
 
@@ -1147,7 +1156,7 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
     }();
     volatile uint32_t* const seq = s.db->h_seq;
     volatile uint32_t* const flag = s.db->h_flag;
-    const bool oracle_trace = trace_decode && g.family == ModelFamily::Qwen4Exp && qwen4_oracle_trace_enabled();
+    const bool oracle_trace = trace_decode && g.family == ModelFamily::Qwen4Exp && qwen4_oracle_trace_requested();
     using Clock = std::chrono::steady_clock;
     for (int64_t l = 0; l < g.n_layers; ++l) {
         const uint32_t want = (uint32_t) (l + 1);
