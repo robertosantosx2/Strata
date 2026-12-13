@@ -44,6 +44,99 @@ uint64_t gdn_state_floats(const ModelGeometry& g) {
            (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
 }
 
+// Decode-only Qwen4Exp Oracle trace. The session loop calls this only after the GPU's
+// doorbell sequence is visible, so these mapped-pinned host buffers already contain the
+// exact activation and top-k IDs. No CUDA copy, callback, or graph node is added.
+class Qwen4OracleTrace {
+public:
+    Qwen4OracleTrace() {
+        const char* path = std::getenv("STRATA_QWEN4_ORACLE_TRACE");
+        if (path == nullptr || path[0] == '\0') return;
+        f_ = std::fopen(path, "wb");
+        if (f_ == nullptr) {
+            std::fprintf(stderr, "STRATA_QWEN4_ORACLE_TRACE: cannot write %s\\n", path);
+            stopped_ = true;
+            return;
+        }
+        std::fprintf(stderr, "STRATA_QWEN4_ORACLE_TRACE enabled path=%s max_bytes=%llu decode_only=1\\n",
+                     path, (unsigned long long)max_bytes_);
+    }
+
+    ~Qwen4OracleTrace() {
+        if (f_ != nullptr) {
+            std::fflush(f_);
+            std::fclose(f_);
+            std::fprintf(stderr, "STRATA_QWEN4_ORACLE_TRACE records=%llu bytes=%llu stopped=%d\\n",
+                         (unsigned long long)records_, (unsigned long long)bytes_, stopped_ ? 1 : 0);
+        }
+    }
+
+    void record(int64_t layer, int64_t position, const ModelGeometry& g, int64_t top_k,
+                const float* features, const int32_t* ids) {
+        if (f_ == nullptr || stopped_) return;
+        if (layer < 0 || position < 0 || layer > UINT32_MAX || position > UINT32_MAX ||
+            g.n_embd <= 0 || g.n_expert <= 0 || top_k <= 0 || top_k > g.n_expert ||
+            g.n_embd > UINT32_MAX || g.n_expert > UINT32_MAX || top_k > UINT32_MAX ||
+            features == nullptr || ids == nullptr) {
+            stop("invalid record geometry or source buffer");
+            return;
+        }
+        const uint64_t header_bytes = 8ULL + 5ULL * sizeof(uint32_t);
+        const uint64_t record_bytes = 4ULL * sizeof(uint32_t) +
+            (uint64_t)g.n_embd * sizeof(float) + (uint64_t)top_k * sizeof(int32_t);
+        if (bytes_ + (header_ ? 0 : header_bytes) + record_bytes > max_bytes_) {
+            stop("64 MiB limit reached");
+            return;
+        }
+        if (!header_) {
+            const char magic[8] = {'Q','4','E','X','O','R','C','1'};
+            const uint32_t meta[5] = {1U, 0x01020304U, (uint32_t)g.n_embd,
+                                      (uint32_t)g.n_expert, (uint32_t)top_k};
+            if (std::fwrite(magic, 1, sizeof(magic), f_) != sizeof(magic) ||
+                std::fwrite(meta, sizeof(uint32_t), 5, f_) != 5) {
+                stop("header write failed");
+                return;
+            }
+            bytes_ += header_bytes;
+            header_ = true;
+        }
+        const uint32_t record[4] = {(uint32_t)layer, (uint32_t)position,
+                                    (uint32_t)g.n_embd, (uint32_t)top_k};
+        if (std::fwrite(record, sizeof(uint32_t), 4, f_) != 4 ||
+            std::fwrite(features, sizeof(float), (size_t)g.n_embd, f_) != (size_t)g.n_embd ||
+            std::fwrite(ids, sizeof(int32_t), (size_t)top_k, f_) != (size_t)top_k) {
+            stop("record write failed");
+            return;
+        }
+        bytes_ += record_bytes;
+        ++records_;
+    }
+
+private:
+    void stop(const char* reason) {
+        stopped_ = true;
+        std::fprintf(stderr, "STRATA_QWEN4_ORACLE_TRACE stopped: %s\\n", reason);
+    }
+
+    std::FILE* f_ = nullptr;
+    bool header_ = false, stopped_ = false;
+    uint64_t bytes_ = 0, records_ = 0;
+    static constexpr uint64_t max_bytes_ = 64ULL * 1024ULL * 1024ULL;
+};
+
+bool qwen4_oracle_trace_enabled() {
+    static const bool enabled = [] {
+        const char* path = std::getenv("STRATA_QWEN4_ORACLE_TRACE");
+        return path != nullptr && path[0] != '\0';
+    }();
+    return enabled;
+}
+
+Qwen4OracleTrace& qwen4_oracle_trace() {
+    static Qwen4OracleTrace trace;
+    return trace;
+}
+
 }  // namespace
 
 /// `NG_HIST` rows of `hc_dim` floats: the PLE conv's history, which is the ONLY PLE state that lives in the
@@ -1052,6 +1145,7 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
     }();
     volatile uint32_t* const seq = s.db->h_seq;
     volatile uint32_t* const flag = s.db->h_flag;
+    const bool oracle_trace = g.family == ModelFamily::Qwen4Exp && qwen4_oracle_trace_enabled();
     using Clock = std::chrono::steady_clock;
     for (int64_t l = 0; l < g.n_layers; ++l) {
         const uint32_t want = (uint32_t) (l + 1);
@@ -1080,6 +1174,10 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
             }
         }
         strata_load_fence();   // as above, for the token loop's wait
+        // The doorbell has published these exact router inputs/IDs before raising seq. Read
+        // them here, outside graph capture and without another GPU synchronization.
+        if (oracle_trace)
+            qwen4_oracle_trace().record(l, pos, g, s.k, s.db->h_x_f, s.db->h_ids);
         const auto t1 = Clock::now();
         progress_at("token: the CPU experts of layer", l);
         if (pool != nullptr) pool(user, s.db->h_x_f, s.db->h_ids, s.db->h_weights, g.n_embd, s.k, y_miss_host);
