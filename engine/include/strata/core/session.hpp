@@ -447,4 +447,9 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
                        PoolFn pool, void* user, float* y_miss_host, void* stream, std::string& err, bool trace_decode = false);
 void token_graph_free(TokenGraph& tg);
 
+// Optional native-verify Oracle trace sink. The implementation and file format stay private to session.cpp.
+bool qwen4_oracle_trace_enabled();
+void qwen4_oracle_trace_record(int64_t layer, int64_t position, const ModelGeometry& g, int64_t top_k,
+                               const float* features, const int32_t* ids);
+
 }  // namespace strata::core
