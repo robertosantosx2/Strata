@@ -26601,12 +26601,12 @@ int main(int argc, char** argv) {
             strata::core::doorbell_reset(db);
             if (tgraph.captured) {
                 if (!strata::core::session_run_token(g, pos, /*pos_base=*/0, ss, tgraph, pool_fn, pool_user,
-                                                     loop_scratch.y_miss, main_cs, err)) {
+                                                     loop_scratch.y_miss, main_cs, err, pos >= n_prompt)) {
                     std::fprintf(stderr, "strata generate: %s\n", err.c_str());
                     return 1;
                 }
             } else if (!strata::core::session_loop(g, pos, /*pos_base=*/0, ss, gr, pool_fn, hit_fn, pool_user, /*overlap=*/true, main_cs,
-                                        err, layer_stage, &loop_scratch)) {
+                                        err, layer_stage, &loop_scratch, pos >= n_prompt)) {
                 std::fprintf(stderr, "strata generate: session_loop: %s\n", err.c_str());
                 return 1;
             }
