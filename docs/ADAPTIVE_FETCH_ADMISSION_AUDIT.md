@@ -8,7 +8,7 @@ Audit the full decision chain from routed misses to PCIe DMA and direct-to-slot 
 
 - `ExpertDispatch::fetch_can(layer)` requires: positive `fetch_admit`, mutable residency state, nonempty usage data, a plan, PCIe mode 0 or 2, a non-null `dst2`, no peer/remote/foresight route, positive `pcie_num`, and a source. In mode 2 it additionally requires `src->pcie_layer(layer)`.
 - The candidate picker excludes tail-skipped experts, experts already resident, and experts for which `src->pinned(layer, expert)` is false.
-- The fetch candidate source pointer is currently `src->blob(layer, expert)`. For GGUF roles that is an assembled temporary blob, not one of the three mmap spans. The current `blob_parts()` path is not used by this ordinary adaptive-fetch candidate selection.
+- Before the segmented implementation, the fetch candidate used `src->blob(layer, expert)`, which assembled a temporary buffer for GGUF. PR #12 changes the ordinary adaptive-fetch path to carry the 1–3 `blob_parts()` spans through `GpuPlanSink` and `Verifier::fetch_dma`; contiguous sources use a one-part descriptor.
 - `GpuPlanSink::dst2` starts at zero (staging). The planner changes it to a victim VRAM slot only when the routed expert's usage clears the victim-plus-margin test; it then updates the residency table and increments `adaptive_fetch_admissions`.
 - In PCIe mode 0, the planner also changes `ptr2` to that destination slot. In mode 2, the plan uses the source's device alias and layer eligibility instead.
 - `adaptive_fetch_admissions`, `dma_blobs_submitted`, and `adaptive_dst2_blobs_submitted` are distinct counters and must not be conflated.
@@ -48,7 +48,7 @@ Required regression cases:
 ## Correctness invariants
 
 - No admission without a valid source pointer and the required source capability for the selected PCIe mode.
-- For GGUF roles, no use of the assembled temporary `blob()` pointer as proof that the original mapped role ranges are pinned.
+- For GGUF roles, `pinned()` must cover all three mapped spans; the segmented transfer must consume those same spans. The assembled `blob()` pointer is not proof that the mapped roles are pinned.
 - No direct-to-slot claim unless the actual segmented/contiguous transfer targets a nonzero `dst2` destination.
 - A zero admission count is not evidence of a registration bug until planner rejection reasons are separated.
 - Resident complement, staged file source, and mapped GGUF roles must be reported as different source modes.
