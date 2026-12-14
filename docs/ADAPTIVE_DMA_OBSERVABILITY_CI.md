@@ -33,12 +33,12 @@ All counters must be opt-in and cheap when diagnostics are disabled. Avoid high-
 
 ## Build configuration gate
 
-The prior MSI CMakeCache did not show `STRATA_PR9539_CUDA_FILE_PIN`. That is not proof the option is absent; it means the observed build did not establish that the compile-time feature was enabled.
+The current PR branch now adds the explicit CMake option `STRATA_PR9539_CUDA_FILE_PIN` (default OFF) in `engine/CMakeLists.txt`. When enabled, configuration is rejected unless the target is Linux with NVIDIA CUDA enabled and both HIP backends disabled; the option then defines `STRATA_PR9539_CUDA_FILE_PIN=1` for the engine build. This resolves the prior ambiguity where the MSI CMakeCache did not establish that the guarded code was compiled.
 
 CI must:
-1. Show the exact CMake option/definition that enables the Linux CUDA file-pin block.
-2. Build the target with that feature enabled and fail if the expected macro is absent.
-3. Verify that a non-CUDA build excludes CUDA registration symbols cleanly.
+1. Configure Linux NVIDIA CUDA with `-DSTRATA_ENABLE_CUDA=ON -DSTRATA_PR9539_CUDA_FILE_PIN=ON` and verify the status message/compile command contains the macro.
+2. Verify configuration fails for Windows, CPU-only, HIP, and HIP gfx906 combinations.
+3. Verify the default OFF configuration preserves the existing build and excludes the guarded registration code.
 4. Preserve sm_86 coverage for the reference RTX 3050 target where runner capacity permits.
 
 ## CI test matrix
