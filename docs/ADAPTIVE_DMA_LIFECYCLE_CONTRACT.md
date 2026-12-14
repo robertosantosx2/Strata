@@ -31,6 +31,12 @@ Independent workstream for the asynchronous lifetime contract shared by file-bac
    - Failed unregister remains tracked; do not clear bookkeeping just because a cleanup attempt was made.
    - Distinguish query errors, synchronization errors, unregister errors, and forced fallback in diagnostics.
 
+## Current segmented-copy integration shape
+
+The implementation work in [PR #12](https://github.com/robertosantosx2/Strata/pull/12) submits every expert's 1–3 parts on the verifier's single ordered `copy_` stream. It records the existing source event only after the complete segmented submission has been enqueued. One event therefore fences all part copies in that batch; the first part pointer is used only to associate the source's registered range with that stream event.
+
+The broader multi-stream contract below remains relevant if future dispatch paths submit parts on multiple streams. Do not add a per-part event when all copies share one stream; that would add overhead without strengthening ordering. If a future path spans streams, it must join those streams or maintain one fence per stream before unregistering any source range.
+
 ## Required tests
 
 - Event pending: no unregistration and no new registration set.
