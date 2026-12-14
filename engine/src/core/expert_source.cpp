@@ -5571,19 +5571,48 @@ const uint8_t* FileExpertSource::blob(int64_t layer, int64_t expert) {
 bool FileExpertSource::pinned(int64_t layer, int64_t expert) const {
     if (layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_) return false;
 #if defined(__linux__) && defined(STRATA_PR9539_CUDA_FILE_PIN)
-    if (adaptive_file_pin_budget_bytes() != 0 && !complement_ready_ && !staged() && role_ptr_.empty() &&
-        direct_.empty() && !unmapped_) {
+    if (adaptive_file_pin_budget_bytes() != 0 && !complement_ready_ && direct_.empty() && !io_pf_ &&
+        !unmapped_ && base_ != nullptr) {
         std::lock_guard<std::mutex> pin_lk(adaptive_file_pin_mu_);
         if (adaptive_file_pin_layer_ == layer) {
-            const uint8_t* b = mapped_blob(layer, expert);
-            uintptr_t lo = 0, hi = 0;
             const uintptr_t page = adaptive_file_pin_page_size();
-            const uintptr_t map_lo = (uintptr_t) base_;
-            const uintptr_t map_hi = map_lo + (uintptr_t) mapped_bytes_;
-            const uintptr_t map_hi_page = (map_hi + page - 1) & ~(page - 1);
-            if (adaptive_file_pin_bounds(b, layer_blob_bytes_[(size_t) layer], page, map_lo, map_hi_page, lo, hi))
-                for (const auto& range : adaptive_file_pin_ranges_)
-                    if (lo >= range.first && hi <= range.first + range.second) return true;
+            if (role_ptr_.empty()) {
+                const uint8_t* b = mapped_blob(layer, expert);
+                uintptr_t lo = 0, hi = 0;
+                const uintptr_t map_lo = (uintptr_t) base_;
+                if (mapped_bytes_ > UINTPTR_MAX - map_lo) return false;
+                const uintptr_t map_hi = map_lo + (uintptr_t) mapped_bytes_;
+                if (map_hi > UINTPTR_MAX - (page - 1)) return false;
+                const uintptr_t map_hi_page = (map_hi + page - 1) & ~(page - 1);
+                if (adaptive_file_pin_bounds(b, layer_blob_bytes_[(size_t) layer], page,
+                                             map_lo, map_hi_page, lo, hi))
+                    for (const auto& range : adaptive_file_pin_ranges_)
+                        if (lo >= range.first && hi <= range.first + range.second) return true;
+            } else {
+                // A GGUF expert is eligible only when all three role spans are covered by registered
+                // ranges in their own shard mappings; pinning one or two roles is never sufficient.
+                Span sp[3];
+                if (spans(layer, expert, sp) != 3) return false;
+                for (int r = 0; r < 3; ++r) {
+                    const size_t role_index = (size_t) (3 * layer + r);
+                    const int fi = role_file_[role_index];
+                    if (fi < 0 || (size_t)fi >= maps_.size()) return false;
+                    const Map& mapping = maps_[(size_t)fi];
+                    const uintptr_t map_lo = (uintptr_t) mapping.base;
+                    if (mapping.base == nullptr || mapping.bytes > UINTPTR_MAX - map_lo) return false;
+                    const uintptr_t map_hi = map_lo + (uintptr_t) mapping.bytes;
+                    if (map_hi > UINTPTR_MAX - (page - 1)) return false;
+                    const uintptr_t map_hi_page = (map_hi + page - 1) & ~(page - 1);
+                    uintptr_t lo = 0, hi = 0;
+                    if (!adaptive_file_pin_bounds(sp[r].p, sp[r].n, page,
+                                                  map_lo, map_hi_page, lo, hi)) return false;
+                    bool covered = false;
+                    for (const auto& range : adaptive_file_pin_ranges_)
+                        if (lo >= range.first && hi <= range.first + range.second) { covered = true; break; }
+                    if (!covered) return false;
+                }
+                return true;
+            }
         }
     }
 #endif
