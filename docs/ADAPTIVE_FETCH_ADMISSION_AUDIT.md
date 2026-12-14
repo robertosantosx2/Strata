@@ -63,6 +63,6 @@ Required regression cases:
 
 ## Relationship
 
-- PR #8: GGUF mapped-role registration and segmented transfer integration.
+- PR #12: GGUF mapped-role registration and segmented transfer integration.
 - PR #9: per-span DMA fencing and teardown safety.
 - This workstream: planner/admission semantics and evidence that registered pages are actually consumed.
