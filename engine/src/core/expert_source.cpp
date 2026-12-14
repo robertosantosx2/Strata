@@ -5855,7 +5855,10 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         if (pcie_min1 && pcie_ok && m < 1 && nmiss >= 2) m = 1;
         int miss_rank = 0, groups = 0, entries = 0, fetches = 0;
         GpuPlanSink& P = *d.plan;
-        const uint8_t* dma_src[64];
+        const uint64_t bb = lay.blob_bytes(d.layers);
+        BlobPart dma_parts[64][3];
+        const BlobPart* dma_src[64];
+        int dma_part_counts[64];
         int64_t pcie_i0[64];
         // STRATA_ADAPT_FETCH: the share is the layer's most-routed misses, and the ones the tier would swap in are copied
         // into a slot as they are fetched (ExpertDispatch::fetch_admit)
@@ -5899,11 +5902,20 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                     kd = 0;                        // Foresight: a landed swap-space slot holds it - a GPU group like a hit
                 } else {
                     if (d.fs != nullptr) d.fs->note_miss(d.src, d.layers, e);
-                    if ((fetch_on ? pick[q] : miss_rank >= nmiss - m) && fetches < P.staging_cap && fetches < 64) {
-                        const uint8_t* src = d.src->pinned(d.layers, e) ? d.src->blob(d.layers, e) : nullptr;
-                        if (src != nullptr) {
+                    if ((fetch_on ? pick[q] : miss_rank >= nmiss - m) && fetches < P.staging_cap && fetches < 64 &&
+                        d.src->pinned(d.layers, e)) {
+                        int np = d.src->blob_parts(d.layers, e, dma_parts[fetches]);
+                        if (np < 1 || np > 3) {
+                            const uint8_t* src = d.src->blob(d.layers, e);
+                            if (src != nullptr) {
+                                dma_parts[fetches][0] = {src, bb, 0};
+                                np = 1;
+                            }
+                        }
+                        if (np >= 1 && np <= 3) {
                             kd = 1;
-                            dma_src[fetches] = src;
+                            dma_src[fetches] = dma_parts[fetches];
+                            dma_part_counts[fetches] = np;
                             pcie_i0[fetches] = i0;
                             ++fetches;
                         }
@@ -5925,7 +5937,6 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             ++groups;
         }
         P.start[groups] = entries;
-        const uint64_t bb = lay.blob_bytes(d.layers);
         for (int q = 0; q < fetches; ++q) {       // the PCIe groups: staging slot q, entries after the VRAM ones
             const int64_t i0 = pcie_i0[q];
             P.ptr2[q] = P.pcie_mode != 0 ? (unsigned long long) d.src->device_alias(d.layers, ids[i0])
@@ -5999,7 +6010,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             pt("publish", fetches);
             if (P.publish) P.publish(P.ctx);
             pt("fetch", fetches);
-            if (P.fetch) P.fetch(P.ctx, dma_src, P.pcie_mode != 0 ? 0 : fetches, (size_t) bb, d.src);   // the copy engine, beside the CPU's work
+            if (P.fetch) P.fetch(P.ctx, dma_src, dma_part_counts, P.pcie_mode != 0 ? 0 : fetches,
+                               (size_t) bb, d.src);   // the copy engine, beside the CPU's work
         }
     } else {
         for (int64_t i = 0; i < n; ++i) {
