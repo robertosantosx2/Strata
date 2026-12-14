@@ -15,12 +15,12 @@ Independent workstream for the asynchronous lifetime contract shared by file-bac
 
 1. **Submission tracking**
    - Define exactly which CUDA stream(s) may read each registered host range.
-   - Add a source API for noting an async read of multiple `BlobPart` spans (or an equivalent immutable span list).
+   - Current single-stream implementation may use the existing one-pointer notification after all part copies have been enqueued; a dedicated multi-span API is needed only if a future path cannot establish that ordering.
    - Record a completion fence after the final part copy referencing the ranges has been enqueued on the transfer stream, not merely after planning or host enqueue.
    - Support multiple streams by joining their completion dependencies or using one explicitly ordered transfer stream.
 2. **Layer rotation**
    - A new layer may replace the active registration set only after every fence for the old set completes.
-   - If a fence is pending or query fails, retain the old registrations and use the safe contiguous staging fallback for the new layer.
+   - If a fence is pending or query fails, retain the old registrations, decline pin admission for the new layer, and preserve the existing safe CPU/staging fallback.
    - CUDA errors must not be interpreted as successful completion.
 3. **Shutdown**
    - Stop new submissions before teardown.
