@@ -2,7 +2,7 @@
 
 ## Scope
 
-Independent workstream for the asynchronous lifetime contract shared by file-backed sources, segmented GGUF copies, CUDA fetch submission, and source teardown. It complements (but does not implement) the GGUF range-registration work in PR #8.
+Independent workstream for the asynchronous lifetime contract shared by file-backed sources, segmented GGUF copies, CUDA fetch submission, and source teardown. It complements (but does not implement) the GGUF range-registration work in PR #12.
 
 ## Existing contract to preserve
 
