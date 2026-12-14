@@ -426,8 +426,10 @@ struct GpuPlanSink {
     int64_t staging_cap = 0;
     int64_t cap = 0;
     void (*publish)(void* ctx) = nullptr;
-    /// Starts the DMA copies of `n` host blobs (pinned) into staging slots 0..n-1 and signals the GPU when they land.
-    void (*fetch)(void* ctx, const uint8_t* const* src, int n, size_t bytes, ExpertSource* source) = nullptr;
+    /// Starts DMA copies of `n` experts represented by 1..3 mapped pieces each; each piece lands at BlobPart::at.
+    /// The callback records one completion fence after all pieces for all experts have been submitted.
+    void (*fetch)(void* ctx, const BlobPart* const* parts, const int* part_counts,
+                  int n, size_t bytes, ExpertSource* source) = nullptr;
     void* ctx = nullptr;
     /// Plan v0.3 P6: how a PCIe group reaches the GPU.  0 = the copy engine stages it (DMA, `fetch`); 1 = the grouped
     /// kernel reads the mapped arena directly; 2 = a copy kernel stages it inside the graph.  For 1 and 2 `ptr2`
