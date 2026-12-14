@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace strata::core {
 
@@ -131,6 +132,54 @@ inline cudaError_t copy_expert_blobs(uint8_t* dst, const uint8_t* const* src, in
         b[i] = bytes;
     }
     return copy_blobs(d, s, b, (size_t) n, stream, batch_mode);
+}
+
+
+/// One mapped piece of an expert blob. The source remains responsible for keeping every
+/// host range alive until the copy stream's completion fence has fired.
+struct ExpertDmaPart {
+    const uint8_t* src = nullptr;
+    uint64_t bytes = 0;
+    uint64_t dst_offset = 0;
+};
+
+/// Copy up to three independently mapped pieces for each expert into its logical blob slot.
+/// dst2[i] selects a direct VRAM slot; otherwise the expert is copied to dst + i*blob_bytes.
+/// Validation is completed for the whole submission before any DMA is enqueued.
+inline cudaError_t copy_expert_parts(uint8_t* dst, const ExpertDmaPart* const* parts,
+                                     const int* part_counts, int n, size_t blob_bytes,
+                                     cudaStream_t stream, int batch_mode,
+                                     const unsigned long long* dst2 = nullptr) {
+    if (n <= 0) return cudaSuccess;
+    if (parts == nullptr || part_counts == nullptr || blob_bytes == 0) return cudaErrorInvalidValue;
+
+    std::vector<void*> destinations;
+    std::vector<const void*> sources;
+    std::vector<size_t> sizes;
+    destinations.reserve((size_t)n * 3);
+    sources.reserve((size_t)n * 3);
+    sizes.reserve((size_t)n * 3);
+
+    for (int i = 0; i < n; ++i) {
+        const int count = part_counts[i];
+        if (count < 1 || count > 3 || parts[i] == nullptr) return cudaErrorInvalidValue;
+        const bool direct = dst2 != nullptr && dst2[i] != 0;
+        if (!direct && dst == nullptr) return cudaErrorInvalidValue;
+        if (!direct && (size_t)i > SIZE_MAX / blob_bytes) return cudaErrorInvalidValue;
+        uint8_t* base = direct
+            ? reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(dst2[i]))
+            : dst + (size_t)i * blob_bytes;
+        for (int j = 0; j < count; ++j) {
+            const ExpertDmaPart& part = parts[i][j];
+            if (part.src == nullptr || part.bytes == 0 || part.dst_offset > blob_bytes ||
+                part.bytes > (uint64_t)blob_bytes - part.dst_offset ||
+                part.bytes > (uint64_t)SIZE_MAX) return cudaErrorInvalidValue;
+            destinations.push_back(base + (size_t)part.dst_offset);
+            sources.push_back(part.src);
+            sizes.push_back((size_t)part.bytes);
+        }
+    }
+    return copy_blobs(destinations.data(), sources.data(), sizes.data(), sizes.size(), stream, batch_mode);
 }
 
 }  // namespace strata::core
