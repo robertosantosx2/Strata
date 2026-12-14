@@ -2,23 +2,25 @@
 
 ## Scope
 
-Independent workstream for the asynchronous lifetime contract shared by file-backed sources, CUDA fetch submission, and source teardown. It complements (but does not implement) the GGUF range-registration work in PR #8.
+Independent workstream for the asynchronous lifetime contract shared by file-backed sources, segmented GGUF copies, CUDA fetch submission, and source teardown. It complements (but does not implement) the GGUF range-registration work in PR #8.
 
 ## Existing contract to preserve
 
 - `ExpertSource::note_async_read(blob, stream)` exists because a host source must not recycle a buffer while CUDA still reads it.
 - `FileExpertSource::begin_pcie_layer` keeps a CUDA event and refuses to replace registrations while the event is not complete.
-- The GGUF path exposes stable mapped role pointers, but stable virtual addresses alone do not prove the backing pages remain registered or resident for an in-flight DMA.
+- The current event tracking looks up one blob pointer in the registered ranges. It does not yet describe a three-part GGUF transfer whose H2D copies read gate/up/down pointers while the assembled `blob()` buffer is not the registered mapping.
+- Stable mapped virtual addresses alone do not prove that the pages remain registered for an in-flight DMA.
 
 ## Work packages
 
 1. **Submission tracking**
    - Define exactly which CUDA stream(s) may read each registered host range.
-   - Record a completion fence after the final submission that references the range, not merely after planning or host enqueue.
-   - Support multiple streams by joining their completion dependencies or using a single explicitly ordered transfer stream.
+   - Add a source API for noting an async read of multiple `BlobPart` spans (or an equivalent immutable span list).
+   - Record a completion fence after the final part copy referencing the ranges has been enqueued on the transfer stream, not merely after planning or host enqueue.
+   - Support multiple streams by joining their completion dependencies or using one explicitly ordered transfer stream.
 2. **Layer rotation**
    - A new layer may replace the active registration set only after every fence for the old set completes.
-   - If a fence is pending or query fails, retain the old registrations and use the safe non-direct fallback for the new layer.
+   - If a fence is pending or query fails, retain the old registrations and use the safe contiguous staging fallback for the new layer.
    - CUDA errors must not be interpreted as successful completion.
 3. **Shutdown**
    - Stop new submissions before teardown.
@@ -34,6 +36,7 @@ Independent workstream for the asynchronous lifetime contract shared by file-bac
 - Event pending: no unregistration and no new registration set.
 - Event complete: old set can be released and next set admitted.
 - CUDA event query error: conservative retention and fallback.
+- Segmented three-part copy: the fence covers all parts, including parts in different mappings.
 - Two transfer streams: no release until both complete.
 - Shutdown with outstanding transfer: wait then unmap.
 - Shutdown fence failure: retain backing mapping until process exit.
