@@ -4,23 +4,23 @@
 
 Audit the full decision chain from routed misses to PCIe DMA and direct-to-slot submissions. This is separate from implementing GGUF mmap registration: a correctly pinned range is useless if the planner never admits it, and an admitted fetch is not proof of a direct-to-slot copy.
 
-## Known gates visible in the current source contract
+## Verified gates in the current source
 
-- `ExpertSource::begin_pcie_layer` is called only when the adaptive PCIe planner is active.
-- `ExpertSource::pinned(layer, expert)` is the per-expert host-registration predicate.
-- `ExpertSource::device_alias(layer, expert)` is the device-visible alias used by the direct mapped-read route.
-- `ExpertSource::pcie_layer(layer)` is a layer-level eligibility gate.
-- `GpuPlanSink::dst2` represents destination VRAM slots for adaptive direct-to-slot mode; zero means staging.
+- `ExpertDispatch::fetch_can(layer)` requires: positive `fetch_admit`, mutable residency state, nonempty usage data, a plan, PCIe mode 0 or 2, a non-null `dst2`, no peer/remote/foresight route, positive `pcie_num`, and a source. In mode 2 it additionally requires `src->pcie_layer(layer)`.
+- The candidate picker excludes tail-skipped experts, experts already resident, and experts for which `src->pinned(layer, expert)` is false.
+- The fetch candidate source pointer is currently `src->blob(layer, expert)`. For GGUF roles that is an assembled temporary blob, not one of the three mmap spans. The current `blob_parts()` path is not used by this ordinary adaptive-fetch candidate selection.
+- `GpuPlanSink::dst2` starts at zero (staging). The planner changes it to a victim VRAM slot only when the routed expert's usage clears the victim-plus-margin test; it then updates the residency table and increments `adaptive_fetch_admissions`.
+- In PCIe mode 0, the planner also changes `ptr2` to that destination slot. In mode 2, the plan uses the source's device alias and layer eligibility instead.
 - `adaptive_fetch_admissions`, `dma_blobs_submitted`, and `adaptive_dst2_blobs_submitted` are distinct counters and must not be conflated.
 
 ## Audit questions to resolve in code
 
-1. What exact conditions make `fetch_admit` non-null for a layer?
+1. What exact runtime configuration populates `fetch_admit`, `res_mut`, `usage`, `pcie_num`, and `dst2`?
 2. Which condition chooses resident-RAM complement mode, and is the fallback logged distinctly?
 3. Does `complement_ready()` disable GGUF pinning intentionally, or can an eligible mapped-role subset coexist with the complement?
-4. Which source modes (`role_ptr_`, `direct_`, staged, override, unmapped) are eligible for pinning?
-5. Does every expert with a true `pinned()` also have a valid `device_alias()` for the active device/context?
-6. Under what conditions does the planner populate `dst2` rather than staging slot zero?
+4. Which source modes (`role_ptr_`, `direct_`, staged, override, unmapped) are eligible for contiguous or segmented pinning?
+5. Does mode 2 require a device alias for every selected expert, while mode 0 only requires a valid host source and a transfer into `dst2`?
+6. Which exact `use[e]` vs `use[v] + fetch_margin` cases admit a destination slot, and what happens when there is no eligible victim?
 7. Are rejected admissions and their reasons observable without enabling broad debug logging?
 
 ## Required output
@@ -35,8 +35,9 @@ Produce a decision table for each planner gate with:
 
 ## Correctness invariants
 
-- No admission without a valid source pointer and the required pin/device alias.
-- No direct-to-slot claim unless the actual submission uses a nonzero `dst2` target.
+- No admission without a valid source pointer and the required source capability for the selected PCIe mode.
+- For GGUF roles, no use of the assembled temporary `blob()` pointer as proof that the original mapped role ranges are pinned.
+- No direct-to-slot claim unless the actual segmented/contiguous transfer targets a nonzero `dst2` destination.
 - A zero admission count is not evidence of a registration bug until planner rejection reasons are separated.
 - Resident complement, staged file source, and mapped GGUF roles must be reported as different source modes.
 - Preserve CPU/GPU output parity through every fallback.
@@ -45,11 +46,11 @@ Produce a decision table for each planner gate with:
 
 - CPU unit tests for the pure admission predicate using synthetic source capabilities.
 - CUDA integration test that proves at least one admitted mapped-role expert reaches the intended destination slot.
-- Runtime report records source mode, admission rejection reason, DMA submission count, and output parity.
+- Runtime report records source mode, admission rejection reason, DMA submission count, destination class, and output parity.
 - No MSI run before CI and adequate local free disk.
 
 ## Relationship
 
-- PR #8: GGUF mapped-role range registration.
-- Lifecycle workstream: fence and teardown guarantees.
+- PR #8: GGUF mapped-role registration and segmented transfer integration.
+- PR #9: per-span DMA fencing and teardown safety.
 - This workstream: planner/admission semantics and evidence that registered pages are actually consumed.
