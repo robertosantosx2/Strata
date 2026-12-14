@@ -28,6 +28,10 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/bridge.cmake)      # strata_b
 # EXPERIMENTAL: the Intel Arc engine, the SYCL port in sycl/ (PR #423; icpx + oneMKL, docs/INTEL_ARC.md). It is its
 # own project that takes the unported sources from src/; with this on, nothing below is configured.
 option(STRATA_ENABLE_SYCL "EXPERIMENTAL: build the Intel Arc (SYCL) engine from sycl/ - docs/INTEL_ARC.md" OFF)
+option(STRATA_PR9539_CUDA_FILE_PIN "Enable bounded CUDA host registration for adaptive file-backed DMA (Linux CUDA only)" OFF)
+if(STRATA_PR9539_CUDA_FILE_PIN AND STRATA_ENABLE_SYCL)
+  message(FATAL_ERROR "STRATA_PR9539_CUDA_FILE_PIN is not supported by the separate SYCL backend")
+endif()
 if(STRATA_ENABLE_SYCL)
   if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     message(FATAL_ERROR "STRATA_ENABLE_SYCL is a separate backend; leave STRATA_ENABLE_CUDA and STRATA_ENABLE_HIP off")
@@ -109,7 +113,6 @@ if(STRATA_HIP_GFX906)
 endif()
 option(STRATA_ENABLE_HIP "Build the HIP targets for wave32 AMD GPUs (gfx1100, gfx1201; gfx1012/gfx1030 unvalidated)" OFF)
 # PR9539: opt-in CUDA host registration for file-backed adaptive DMA (Linux NVIDIA CUDA only).
-option(STRATA_PR9539_CUDA_FILE_PIN "Enable bounded CUDA host registration for adaptive file-backed DMA (Linux CUDA only)" OFF)
 if(STRATA_PR9539_CUDA_FILE_PIN)
   if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "STRATA_PR9539_CUDA_FILE_PIN is supported only on Linux")
