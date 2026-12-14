@@ -4036,10 +4036,13 @@ void FileExpertSource::begin_pcie_layer(int64_t layer, const int32_t* ids, int64
                     std::vector<std::pair<uintptr_t, uintptr_t>> merged;
                     for (auto& ranges : by_mapping) {
                         std::sort(ranges.begin(), ranges.end());
+                        std::vector<std::pair<uintptr_t, uintptr_t>> local;
                         for (const auto& r : ranges) {
-                            if (merged.empty() || r.first > merged.back().second) merged.push_back(r);
-                            else merged.back().second = std::max(merged.back().second, r.second);
+                            if (local.empty() || r.first > local.back().second) local.push_back(r);
+                            else local.back().second = std::max(local.back().second, r.second);
                         }
+                        // Append mapping-local ranges without merging across adjacent shard mappings.
+                        merged.insert(merged.end(), local.begin(), local.end());
                     }
                     uint64_t total = 0;
                     bool fits = !merged.empty();
