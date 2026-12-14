@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
                 const uint8_t sentinel = direct ? 0x5a : 0xa5;
                 for (int j = 0; j < 3; ++j) {
                     if (std::memcmp(got + part_offsets[j], storage[i][j].src, part_bytes[j]) != 0) {
-                        std::fprintf(stderr, "segmented part mismatch pattern=%d expert=%d part=%d\\n", pattern, i, j);
+                        std::fprintf(stderr, "segmented part mismatch pattern=%d expert=%d part=%d\n", pattern, i, j);
                         return 2;
                     }
                     for (size_t b = 0; b < part_bytes[j]; ++b)
@@ -148,12 +148,12 @@ int main(int argc, char** argv) {
         storage[0][0].dst_offset = blob_bytes;
         if (strata::core::copy_expert_parts(device, parts.data(), counts.data(), n, blob_bytes,
                                              copy, 0, direct_slots.data()) == cudaSuccess) {
-            std::fprintf(stderr, "expected invalid segmented destination range rejection\\n");
+            std::fprintf(stderr, "expected invalid segmented destination range rejection\n");
             return 2;
         }
         (void)cudaGetLastError();
         storage[0][0].dst_offset = saved_offset;
-        std::printf("PASS: segmented expert parts staging/direct/mixed parity and bounds\\n");
+        std::printf("PASS: segmented expert parts staging/direct/mixed parity and bounds\n");
     }
 
     // Interleaved copy-only diagnostic at representative expert sizes/counts.
