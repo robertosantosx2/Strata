@@ -33,6 +33,18 @@ Produce a decision table for each planner gate with:
 - counter/log evidence;
 - corresponding unit or integration test.
 
+## Additional mode-0 gate found during implementation
+
+The ordinary planner also computes `pcie_ok` using `src->pcie_layer(layer)` unconditionally. The default `FileExpertSource::pcie_layer` is based on `device_alias(layer, 0)`, which is appropriate for mapped-device modes but incorrectly suppresses copy-engine mode 0 for file-backed sources that expose only pinned host pointers.
+
+The implementation in [PR #12](https://github.com/robertosantosx2/Strata/pull/12) changes this gate to require `pcie_layer` only when `pcie_mode != 0`. Mode 0 still requires each selected expert to pass `pinned(layer, expert)`; it does not gain admission merely because the layer is eligible.
+
+Required regression cases:
+- mode 0 + pinned host source + no device alias: PCIe share remains eligible;
+- mode 0 + unpinned expert: candidate rejected and CPU fallback preserved;
+- mode 2 + no device alias/layer eligibility: fetch rejected;
+- mode 2 + valid alias: existing device-mapped route remains unchanged.
+
 ## Correctness invariants
 
 - No admission without a valid source pointer and the required source capability for the selected PCIe mode.
