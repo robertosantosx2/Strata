@@ -93,6 +93,69 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("PASS: %d direct/mixed dst2 byte-parity cases\n",dst2_cases);
+    // Segmented expert parts: independent GGUF gate/up/down mappings, staging and direct dst2 slots.
+    {
+        constexpr size_t blob_bytes = 1024;
+        constexpr int n = 4;
+        const size_t span = (size_t)n * blob_bytes;
+        std::vector<std::array<strata::core::ExpertDmaPart, 3>> storage(n);
+        std::vector<const strata::core::ExpertDmaPart*> parts(n);
+        std::vector<int> counts(n, 3);
+        std::vector<unsigned long long> direct_slots(n, 0ULL);
+        const size_t part_bytes[3] = {128, 256, 64};
+        const size_t part_offsets[3] = {0, 256, 768};
+        for (int i = 0; i < n; ++i) {
+            parts[i] = storage[i].data();
+            for (int j = 0; j < 3; ++j) {
+                const uint8_t* src_part = host + (size_t)(i * 3 + j) * 4096;
+                storage[i][j] = {src_part, part_bytes[j], part_offsets[j]};
+            }
+        }
+        for (int pattern = 0; pattern < 3; ++pattern) { // 0 staging, 1 direct, 2 mixed
+            std::fill(direct_slots.begin(), direct_slots.end(), 0ULL);
+            for (int i = 0; i < n; ++i)
+                if (pattern == 1 || (pattern == 2 && (i & 1) == 0))
+                    direct_slots[i] = (unsigned long long)(uintptr_t)(device + direct_off + (size_t)i * blob_bytes);
+            CK(cudaMemsetAsync(device, 0xa5, span, copy));
+            CK(cudaMemsetAsync(device + direct_off, 0x5a, span, copy));
+            CK(strata::core::copy_expert_parts(device, parts.data(), counts.data(), n, blob_bytes,
+                                                copy, 1, direct_slots.data()));
+            CK(cudaEventRecord(ready, copy));
+            CK(cudaStreamWaitEvent(consume, ready, 0));
+            CK(cudaMemcpyAsync(out, device, span, cudaMemcpyDeviceToHost, consume));
+            CK(cudaMemcpyAsync(out + direct_off, device + direct_off, span, cudaMemcpyDeviceToHost, consume));
+            CK(cudaStreamSynchronize(consume));
+            for (int i = 0; i < n; ++i) {
+                const bool direct = direct_slots[i] != 0ULL;
+                const uint8_t* got = direct ? out + direct_off + (size_t)i * blob_bytes
+                                            : out + (size_t)i * blob_bytes;
+                const uint8_t sentinel = direct ? 0x5a : 0xa5;
+                for (int j = 0; j < 3; ++j) {
+                    if (std::memcmp(got + part_offsets[j], storage[i][j].src, part_bytes[j]) != 0) {
+                        std::fprintf(stderr, "segmented part mismatch pattern=%d expert=%d part=%d\\n", pattern, i, j);
+                        return 2;
+                    }
+                    for (size_t b = 0; b < part_bytes[j]; ++b)
+                        if (got[part_offsets[j] + b] != storage[i][j].src[b]) return 2;
+                }
+                // Gaps remain untouched, proving that each part lands at its declared logical offset.
+                for (size_t b = 128; b < 256; ++b) if (got[b] != sentinel) return 2;
+                for (size_t b = 512; b < 768; ++b) if (got[b] != sentinel) return 2;
+            }
+        }
+        // Reject malformed offsets before enqueueing any copy.
+        const uint64_t saved_offset = storage[0][0].dst_offset;
+        storage[0][0].dst_offset = blob_bytes;
+        if (strata::core::copy_expert_parts(device, parts.data(), counts.data(), n, blob_bytes,
+                                             copy, 0, direct_slots.data()) == cudaSuccess) {
+            std::fprintf(stderr, "expected invalid segmented destination range rejection\\n");
+            return 2;
+        }
+        (void)cudaGetLastError();
+        storage[0][0].dst_offset = saved_offset;
+        std::printf("PASS: segmented expert parts staging/direct/mixed parity and bounds\\n");
+    }
+
     // Interleaved copy-only diagnostic at representative expert sizes/counts.
     // Host enqueue cost and total wall time are separate, not additive.
     for(int n:{4,16,48}) {
