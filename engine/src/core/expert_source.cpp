@@ -3947,8 +3947,8 @@ static bool adaptive_file_pin_bounds(const uint8_t* blob, uint64_t bytes, uintpt
 void FileExpertSource::begin_pcie_layer(int64_t layer, const int32_t* ids, int64_t k) {
 #if defined(__linux__) && defined(STRATA_PR9539_CUDA_FILE_PIN)
     const uint64_t pin_budget = adaptive_file_pin_budget_bytes();
-    if (pin_budget != 0 && ids != nullptr && k > 0 && !complement_ready_ && !staged() && role_ptr_.empty() &&
-        direct_.empty() && !unmapped_ && base_ != nullptr && layer >= 0 && layer < n_layers_) {
+    if (pin_budget != 0 && ids != nullptr && k > 0 && !complement_ready_ && direct_.empty() && !io_pf_ &&
+        !unmapped_ && base_ != nullptr && layer >= 0 && layer < n_layers_) {
         std::lock_guard<std::mutex> pin_lk(adaptive_file_pin_mu_);
         if (adaptive_file_pin_layer_ != layer || adaptive_file_pin_ranges_.empty()) {
             bool can_replace = true;
@@ -3977,26 +3977,69 @@ void FileExpertSource::begin_pcie_layer(int64_t layer, const int32_t* ids, int64
                 if (adaptive_file_pin_ranges_.empty()) {
                     adaptive_file_pin_layer_ = -1;
                     const uintptr_t page = adaptive_file_pin_page_size();
-                    const uintptr_t map_lo = (uintptr_t) base_;
-                    const uintptr_t map_hi = map_lo + (uintptr_t) mapped_bytes_;
-                    const uintptr_t map_hi_page = (map_hi + page - 1) & ~(page - 1);
-                    std::vector<std::pair<uintptr_t, uintptr_t>> ranges;
-                    const uint64_t blob_bytes = layer_blob_bytes_[(size_t) layer];
-                    if (blob_bytes != 0) {
+                    // Keep ranges partitioned by owning mmap. Adjacent virtual addresses from two different
+                    // GGUF shard mappings must never be coalesced into one cudaHostRegister call.
+                    std::vector<std::vector<std::pair<uintptr_t, uintptr_t>>> by_mapping(maps_.size() + 1);
+                    const bool gguf_roles = !role_ptr_.empty();
+                    if (!gguf_roles) {
+                        const uintptr_t map_lo = (uintptr_t) base_;
+                        if (mapped_bytes_ <= UINTPTR_MAX - map_lo) {
+                            const uintptr_t map_hi = map_lo + (uintptr_t) mapped_bytes_;
+                            if (map_hi <= UINTPTR_MAX - (page - 1)) {
+                                const uintptr_t map_hi_page = (map_hi + page - 1) & ~(page - 1);
+                                const uint64_t blob_bytes = layer_blob_bytes_[(size_t) layer];
+                                if (blob_bytes != 0) {
+                                    for (int64_t i = 0; i < k; ++i) {
+                                        const int32_t e = ids[i];
+                                        if (e < 0 || e >= n_expert_) continue;
+                                        const uint8_t* b = mapped_blob(layer, e);
+                                        uintptr_t lo = 0, hi = 0;
+                                        if (adaptive_file_pin_bounds(b, blob_bytes, page, map_lo, map_hi_page, lo, hi))
+                                            by_mapping.back().emplace_back(lo, hi);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
                         for (int64_t i = 0; i < k; ++i) {
                             const int32_t e = ids[i];
                             if (e < 0 || e >= n_expert_) continue;
-                            const uint8_t* b = mapped_blob(layer, e);
-                            uintptr_t lo = 0, hi = 0;
-                            if (adaptive_file_pin_bounds(b, blob_bytes, page, map_lo, map_hi_page, lo, hi))
-                                ranges.emplace_back(lo, hi);
+                            Span sp[3];
+                            if (spans(layer, e, sp) != 3) continue;
+                            std::pair<uintptr_t, uintptr_t> expert_ranges[3]{};
+                            int mapping_ids[3]{};
+                            bool valid = true;
+                            for (int r = 0; r < 3; ++r) {
+                                const size_t role_index = (size_t) (3 * layer + r);
+                                const int fi = role_file_[role_index];
+                                if (fi < 0 || (size_t)fi >= maps_.size()) { valid = false; break; }
+                                const Map& mapping = maps_[(size_t)fi];
+                                const uintptr_t map_lo = (uintptr_t) mapping.base;
+                                if (mapping.base == nullptr || mapping.bytes > UINTPTR_MAX - map_lo) { valid = false; break; }
+                                const uintptr_t map_hi = map_lo + (uintptr_t) mapping.bytes;
+                                if (map_hi > UINTPTR_MAX - (page - 1)) { valid = false; break; }
+                                const uintptr_t map_hi_page = (map_hi + page - 1) & ~(page - 1);
+                                uintptr_t lo = 0, hi = 0;
+                                if (!adaptive_file_pin_bounds(sp[r].p, sp[r].n, page, map_lo, map_hi_page, lo, hi)) {
+                                    valid = false;
+                                    break;
+                                }
+                                expert_ranges[r] = {lo, hi};
+                                mapping_ids[r] = fi;
+                            }
+                            if (valid)
+                                for (int r = 0; r < 3; ++r)
+                                    by_mapping[(size_t)mapping_ids[r]].push_back(expert_ranges[r]);
                         }
                     }
-                    std::sort(ranges.begin(), ranges.end());
+
                     std::vector<std::pair<uintptr_t, uintptr_t>> merged;
-                    for (const auto& r : ranges) {
-                        if (merged.empty() || r.first > merged.back().second) merged.push_back(r);
-                        else merged.back().second = std::max(merged.back().second, r.second);
+                    for (auto& ranges : by_mapping) {
+                        std::sort(ranges.begin(), ranges.end());
+                        for (const auto& r : ranges) {
+                            if (merged.empty() || r.first > merged.back().second) merged.push_back(r);
+                            else merged.back().second = std::max(merged.back().second, r.second);
+                        }
                     }
                     uint64_t total = 0;
                     bool fits = !merged.empty();
@@ -4026,7 +4069,7 @@ void FileExpertSource::begin_pcie_layer(int64_t layer, const int32_t* ids, int64
                                 registered.swap(rollback_failed);
                                 if (!registered.empty()) {
                                     adaptive_file_pin_ranges_.swap(registered);
-                                    adaptive_file_pin_layer_ = -1;  // tracked for cleanup, never admitted after a partial setup
+                                    adaptive_file_pin_layer_ = -1;  // tracked for cleanup, never admitted after partial setup
                                 }
                                 break;
                             }
