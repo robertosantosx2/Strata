@@ -5724,25 +5724,45 @@ void Verifier::raise_flag_b_ordered(uint32_t want) {
 // Plan v0.3 P6: the PCIe share by DMA.  The copy engine moves the blobs while the CPU computes its own share and the
 // GPU its VRAM experts; a host function raises flag B when they have landed (the graph waits for it before the PCIe
 // groups).  Staging is split between the two token groups of a split window.
-void Verifier::fetch_dma(void* ctx, const uint8_t* const* src, int n, size_t bytes, ExpertSource* source) {
+void Verifier::fetch_dma(void* ctx, const BlobPart* const* parts, const int* part_counts,
+                          int n, size_t bytes, ExpertSource* source) {
     Verifier* v = (Verifier*) ctx;
     const uint32_t want = v->cur_layer_ + 1;
     if (n <= 0) { v->raise_flag_b_ordered(want); return; }   // an empty plan stays behind the copies already queued
     v->copy_used_ = true;
     uint8_t* stage = (uint8_t*) v->sink_.staging;                  // this group's half in a split window
-    // STRATA_DMA_BATCH (midhatn's #807, F12): the group's independent uploads (staging or direct dst2 cache-slot
-    // admissions) go through copy_expert_blobs, which checks every submission result and fails closed so flag B never
-    // releases consumers to expert weights that were not copied.
+    // The copy helper validates the entire mixed one-/three-part submission before enqueueing any copy.
+    // The source's first part is enough to associate one completion fence with the whole stream-ordered batch:
+    // every part copy has already been enqueued on copy_ before note_async_read is called.
+    ExpertDmaPart converted[64][3]{};
+    const ExpertDmaPart* converted_parts[64]{};
+    int converted_counts[64]{};
+    bool valid = n <= 64 && parts != nullptr && part_counts != nullptr;
+    if (valid) {
+        for (int i = 0; i < n; ++i) {
+            const int count = part_counts[i];
+            if (parts[i] == nullptr || count < 1 || count > 3) { valid = false; break; }
+            converted_parts[i] = converted[i];
+            converted_counts[i] = count;
+            for (int j = 0; j < count; ++j)
+                converted[i][j] = {parts[i][j].p, parts[i][j].n, parts[i][j].at};
+        }
+    }
     const int batch_mode = strata::core::dma_batch_mode();
-    const auto copied = strata::core::copy_expert_blobs(stage, src, n, bytes, v->copy_, batch_mode, v->sink_.dst2);
+    const cudaError_t copied = valid
+        ? strata::core::copy_expert_parts(stage, converted_parts, converted_counts, n, bytes,
+                                          v->copy_, batch_mode, v->sink_.dst2)
+        : cudaErrorInvalidValue;
     if (copied != cudaSuccess) {
-        std::fprintf(stderr, "strata DMA: expert upload failed: %s\n", cudaGetErrorString(copied));
+        std::fprintf(stderr, "strata DMA: expert upload failed: %s\\n", cudaGetErrorString(copied));
         std::fflush(stderr);
         v->release_gpu_waits(5000);
         std::abort();
     }
     if (source != nullptr)
-        for (int q = 0; q < n; ++q) source->note_async_read(src[q], v->copy_);
+        for (int q = 0; q < n; ++q)
+            if (part_counts[q] > 0 && parts[q] != nullptr && parts[q][0].p != nullptr)
+                source->note_async_read(parts[q][0].p, v->copy_);
     uint64_t dst2_submitted = 0;
     if (v->sink_.dst2 != nullptr)
         for (int q = 0; q < n; ++q) dst2_submitted += v->sink_.dst2[q] != 0;
