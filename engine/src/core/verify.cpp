@@ -5754,7 +5754,7 @@ void Verifier::fetch_dma(void* ctx, const BlobPart* const* parts, const int* par
                                           v->copy_, batch_mode, v->sink_.dst2)
         : cudaErrorInvalidValue;
     if (copied != cudaSuccess) {
-        std::fprintf(stderr, "strata DMA: expert upload failed: %s\\n", cudaGetErrorString(copied));
+        std::fprintf(stderr, "strata DMA: expert upload failed: %s\n", cudaGetErrorString(copied));
         std::fflush(stderr);
         v->release_gpu_waits(5000);
         std::abort();
