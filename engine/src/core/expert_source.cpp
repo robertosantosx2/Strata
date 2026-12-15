@@ -1737,7 +1737,17 @@ void FileExpertSource::close() {
 #if defined(__linux__) && defined(STRATA_PR9539_CUDA_FILE_PIN)
     {
         std::lock_guard<std::mutex> pin_lk(adaptive_file_pin_mu_);
-        if (adaptive_file_pin_event_live_) {
+        if (adaptive_file_pin_fence_unknown_) {
+            const cudaError_t sync = cudaDeviceSynchronize();
+            if (sync != cudaSuccess) {
+                (void) cudaGetLastError();
+                adaptive_file_pin_cleanup_safe = false;
+                std::fprintf(stderr, "strata: CUDA could not confirm completion of adaptive file DMA; retaining mmap until process exit\\n");
+            } else {
+                adaptive_file_pin_fence_unknown_ = false;
+                adaptive_file_pin_event_live_ = false;
+            }
+        } else if (adaptive_file_pin_event_live_) {
             const cudaError_t done = adaptive_file_pin_event_ != nullptr
                 ? cudaEventSynchronize((cudaEvent_t) adaptive_file_pin_event_)
                 : cudaErrorUnknown;
@@ -1747,7 +1757,7 @@ void FileExpertSource::close() {
                 if (sync != cudaSuccess) {
                     (void) cudaGetLastError();
                     adaptive_file_pin_cleanup_safe = false;
-                    std::fprintf(stderr, "strata: CUDA could not confirm completion of adaptive file DMA; retaining mmap until process exit\n");
+                    std::fprintf(stderr, "strata: CUDA could not confirm completion of adaptive file DMA; retaining mmap until process exit\\n");
                 }
             }
         }
@@ -2497,8 +2507,11 @@ void FileExpertSource::note_async_read(const uint8_t* blob, void* stream) {
             // The DMA was already enqueued. A failed fallback synchronization leaves its
             // completion unknown; latch that state so rotation/close must prove quiescence.
             adaptive_file_pin_event_live_ = true;
-            if (cudaStreamSynchronize((cudaStream_t) stream) == cudaSuccess)
+            adaptive_file_pin_fence_unknown_ = true;
+            if (cudaStreamSynchronize((cudaStream_t) stream) == cudaSuccess) {
                 adaptive_file_pin_event_live_ = false;
+                adaptive_file_pin_fence_unknown_ = false;
+            }
             else
                 (void) cudaGetLastError();
             return;
@@ -2509,13 +2522,17 @@ void FileExpertSource::note_async_read(const uint8_t* blob, void* stream) {
         (void) cudaGetLastError();
         // Do not report completion unless the fallback stream fence succeeds.
         adaptive_file_pin_event_live_ = true;
-        if (cudaStreamSynchronize((cudaStream_t) stream) == cudaSuccess)
+        adaptive_file_pin_fence_unknown_ = true;
+        if (cudaStreamSynchronize((cudaStream_t) stream) == cudaSuccess) {
             adaptive_file_pin_event_live_ = false;
+            adaptive_file_pin_fence_unknown_ = false;
+        }
         else
             (void) cudaGetLastError();
         return;
     }
     adaptive_file_pin_event_live_ = true;
+    adaptive_file_pin_fence_unknown_ = false;
     strata::core::pr9539_diag::note_adaptive_file_pin_dma_blob();
 #endif
 }
@@ -3964,7 +3981,13 @@ void FileExpertSource::begin_pcie_layer(int64_t layer, const int32_t* ids, int64
         std::lock_guard<std::mutex> pin_lk(adaptive_file_pin_mu_);
         if (adaptive_file_pin_layer_ != layer || adaptive_file_pin_ranges_.empty()) {
             bool can_replace = true;
-            if (adaptive_file_pin_event_live_) {
+            if (adaptive_file_pin_fence_unknown_) {
+                const cudaError_t sync = cudaDeviceSynchronize();
+                if (sync == cudaSuccess) {
+                    adaptive_file_pin_fence_unknown_ = false;
+                    adaptive_file_pin_event_live_ = false;
+                } else { (void) cudaGetLastError(); can_replace = false; }
+            } else if (adaptive_file_pin_event_live_) {
                 if (adaptive_file_pin_event_ != nullptr) {
                     const cudaError_t q = cudaEventQuery((cudaEvent_t) adaptive_file_pin_event_);
                     if (q == cudaSuccess) adaptive_file_pin_event_live_ = false;
@@ -3976,8 +3999,6 @@ void FileExpertSource::begin_pcie_layer(int64_t layer, const int32_t* ids, int64
                         else { (void) cudaGetLastError(); can_replace = false; }
                     }
                 } else {
-                    // Event creation/recording failed earlier. Only a device-wide fence can
-                    // establish that the submitted host reads have stopped.
                     const cudaError_t sync = cudaDeviceSynchronize();
                     if (sync == cudaSuccess) adaptive_file_pin_event_live_ = false;
                     else { (void) cudaGetLastError(); can_replace = false; }
