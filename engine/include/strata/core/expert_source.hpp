@@ -1213,6 +1213,7 @@ private:
     int64_t adaptive_file_pin_layer_ = -1;
     void* adaptive_file_pin_event_ = nullptr;  // cudaEvent_t, kept untyped in this public header
     bool adaptive_file_pin_event_live_ = false;
+    bool adaptive_file_pin_fence_unknown_ = false;  // event create/record failed and fallback sync did not prove completion
 
     std::mutex stage_mu_;
     std::vector<std::unique_ptr<uint8_t[], StageBufFree>> stage_buf_;
