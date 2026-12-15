@@ -1761,7 +1761,7 @@ void FileExpertSource::close() {
                 }
             }
         }
-        if (adaptive_file_pin_cleanup_safe && adaptive_file_pin_event_ != nullptr) {        if (adaptive_file_pin_cleanup_safe && adaptive_file_pin_event_ != nullptr) {
+        if (adaptive_file_pin_cleanup_safe && adaptive_file_pin_event_ != nullptr) {
             (void) cudaEventDestroy((cudaEvent_t) adaptive_file_pin_event_);
             adaptive_file_pin_event_ = nullptr;
         }
