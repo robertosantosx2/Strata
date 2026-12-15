@@ -35,11 +35,9 @@ All counters must be opt-in and cheap when diagnostics are disabled. Avoid high-
 
 The current PR branch now adds the explicit CMake option `STRATA_PR9539_CUDA_FILE_PIN` (default OFF) in `engine/CMakeLists.txt`. When enabled, configuration is rejected unless the target is Linux with NVIDIA CUDA enabled and both HIP backends disabled; the option then defines `STRATA_PR9539_CUDA_FILE_PIN=1` for the engine build. This resolves the prior ambiguity where the MSI CMakeCache did not establish that the guarded code was compiled.
 
-CI must:
-1. Configure Linux NVIDIA CUDA with `-DSTRATA_ENABLE_CUDA=ON -DSTRATA_PR9539_CUDA_FILE_PIN=ON` and verify the status message/compile command contains the macro.
-2. Verify configuration fails for Windows, CPU-only, HIP, and HIP gfx906 combinations.
-3. Verify the default OFF configuration preserves the existing build and excludes the guarded registration code.
-4. Preserve sm_86 coverage for the reference RTX 3050 target where runner capacity permits.
+CI now has a dedicated `adaptive-dma-cuda` job in `.github/workflows/backends.yml`. It configures CUDA 13.0 for sm_86 with the feature enabled, asserts the configure status and compile definition, and compiles `dma_batch_parity` without requiring a physical GPU. It also asserts that CPU-only, HIP, and SYCL configurations reject the feature. The existing CUDA backend matrix continues to validate the default-OFF release build.
+
+Still required: a hardware-backed run of `dma_batch_parity` on a Linux CUDA runner; Windows and HIP gfx906 rejection are currently static/configuration review items rather than exercised jobs.
 
 ## CI test matrix
 
