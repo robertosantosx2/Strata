@@ -28,6 +28,10 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/bridge.cmake)      # strata_b
 # EXPERIMENTAL: the Intel Arc engine, the SYCL port in sycl/ (PR #423; icpx + oneMKL, docs/INTEL_ARC.md). It is its
 # own project that takes the unported sources from src/; with this on, nothing below is configured.
 option(STRATA_ENABLE_SYCL "EXPERIMENTAL: build the Intel Arc (SYCL) engine from sycl/ - docs/INTEL_ARC.md" OFF)
+option(STRATA_PR9539_CUDA_FILE_PIN "Enable bounded CUDA host registration for adaptive file-backed DMA (Linux CUDA only)" OFF)
+if(STRATA_PR9539_CUDA_FILE_PIN AND STRATA_ENABLE_SYCL)
+  message(FATAL_ERROR "STRATA_PR9539_CUDA_FILE_PIN is not supported by the separate SYCL backend")
+endif()
 if(STRATA_ENABLE_SYCL)
   if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     message(FATAL_ERROR "STRATA_ENABLE_SYCL is a separate backend; leave STRATA_ENABLE_CUDA and STRATA_ENABLE_HIP off")
@@ -108,6 +112,17 @@ if(STRATA_HIP_GFX906)
   set(STRATA_ENABLE_CUDA ON CACHE BOOL "" FORCE)
 endif()
 option(STRATA_ENABLE_HIP "Build the HIP targets for wave32 AMD GPUs (gfx1100, gfx1201; gfx1012/gfx1030 unvalidated)" OFF)
+# PR9539: opt-in CUDA host registration for file-backed adaptive DMA (Linux NVIDIA CUDA only).
+if(STRATA_PR9539_CUDA_FILE_PIN)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "STRATA_PR9539_CUDA_FILE_PIN is supported only on Linux")
+  endif()
+  if(NOT STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP OR STRATA_HIP_GFX906)
+    message(FATAL_ERROR "STRATA_PR9539_CUDA_FILE_PIN requires the NVIDIA CUDA backend (STRATA_ENABLE_CUDA=ON; HIP backends OFF)")
+  endif()
+  add_compile_definitions(STRATA_PR9539_CUDA_FILE_PIN=1)
+  message(STATUS "Strata: PR9539 adaptive CUDA file pinning enabled (runtime opt-in: STRATA_ADAPT_FILE_PIN=1)")
+endif()
 # llama.cpp's MMQ prompt kernels are no longer in the tree (0.2.16): every CUDA and HIP build compiles Strata's own prompt kernels (strata_pf_own)
 # and the FP16 path.  MMQ comparison builds come from the v0.2.15 tag.
 # The community-made AMD changes (include/strata/core/amd_community.hpp): on by default.  This option is the build half of the one
