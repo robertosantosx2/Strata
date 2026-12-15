@@ -124,14 +124,23 @@ jobs:
             exit 1
           fi
           grep -F "not supported by the separate SYCL backend" sycl-config.log
+      - name: Reject HIP backend combination
+        shell: bash
+        run: |
+          if cmake -S engine -B build-invalid-hip -DSTRATA_ENABLE_CUDA=ON -DSTRATA_ENABLE_HIP=ON -DSTRATA_PR9539_CUDA_FILE_PIN=ON >hip-config.log 2>&1; then
+            cat hip-config.log
+            echo "HIP configuration unexpectedly accepted adaptive CUDA file pinning"
+            exit 1
+          fi
+          grep -F "requires the NVIDIA CUDA backend" hip-config.log
       - name: Configure adaptive DMA (CUDA 13.0, sm_86)
         run: |
           cmake -S engine --preset cuda-compile -B build \
             -DCMAKE_CUDA_ARCHITECTURES=86-real \
             -DSTRATA_BUILD_TESTS=ON \
             -DSTRATA_PR9539_CUDA_FILE_PIN=ON \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-          grep -F "Strata: PR9539 adaptive CUDA file pinning enabled" build/CMakeCache.txt || true
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 2>&1 | tee configure.log
+          grep -F "Strata: PR9539 adaptive CUDA file pinning enabled" configure.log
           grep -F "STRATA_PR9539_CUDA_FILE_PIN=1" build/compile_commands.json
       - name: Compile segmented DMA parity test
         run: cmake --build build --target dma_batch_parity -j "$(nproc)"
