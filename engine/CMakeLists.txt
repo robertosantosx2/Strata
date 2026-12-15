@@ -1034,6 +1034,15 @@ if(STRATA_BUILD_TESTS)
   endif()
 endif()
 
+# CUDA-only byte-parity and ordering test for independent and segmented expert uploads.
+if(STRATA_BUILD_TESTS AND STRATA_ENABLE_CUDA AND NOT STRATA_HIP_GFX906)
+  add_executable(dma_batch_parity tests/core/dma_batch_parity.cu)
+  target_include_directories(dma_batch_parity PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_link_libraries(dma_batch_parity PRIVATE CUDA::cudart)
+  add_test(NAME dma_batch_parity COMMAND dma_batch_parity)
+  set_tests_properties(dma_batch_parity PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # ---- HIP gfx906: every CUDA source of the tree is compiled as HIP ----
 strata_hip_gfx906_sources()
 
