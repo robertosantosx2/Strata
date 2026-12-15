@@ -1742,7 +1742,7 @@ void FileExpertSource::close() {
             if (sync != cudaSuccess) {
                 (void) cudaGetLastError();
                 adaptive_file_pin_cleanup_safe = false;
-                std::fprintf(stderr, "strata: CUDA could not confirm completion of adaptive file DMA; retaining mmap until process exit\\n");
+                std::fprintf(stderr, "strata: CUDA could not confirm completion of adaptive file DMA; retaining mmap until process exit\n");
             } else {
                 adaptive_file_pin_fence_unknown_ = false;
                 adaptive_file_pin_event_live_ = false;
@@ -1757,7 +1757,7 @@ void FileExpertSource::close() {
                 if (sync != cudaSuccess) {
                     (void) cudaGetLastError();
                     adaptive_file_pin_cleanup_safe = false;
-                    std::fprintf(stderr, "strata: CUDA could not confirm completion of adaptive file DMA; retaining mmap until process exit\\n");
+                    std::fprintf(stderr, "strata: CUDA could not confirm completion of adaptive file DMA; retaining mmap until process exit\n");
                 }
             }
         }
