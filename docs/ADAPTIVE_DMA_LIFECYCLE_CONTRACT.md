@@ -22,6 +22,7 @@ Independent workstream for the asynchronous lifetime contract shared by file-bac
    - A new layer may replace the active registration set only after every fence for the old set completes.
    - If a fence is pending or query fails, retain the old registrations, decline pin admission for the new layer, and preserve the existing safe CPU/staging fallback.
    - CUDA errors must not be interpreted as successful completion.
+- Event creation or recording failure after DMA submission creates an **unknown-fence** state. A successful stream synchronization may clear it; if that synchronization also fails, layer rotation and teardown must require a later successful device-wide synchronization. Never query or reuse a stale event as proof for work whose event record failed. If quiescence cannot be established at teardown, retain the mappings until process exit.
 3. **Shutdown**
    - Stop new submissions before teardown.
    - Wait for all source-owned DMA fences before unregistering memory or unmapping files.
@@ -42,6 +43,9 @@ The broader multi-stream contract below remains relevant if future dispatch path
 - Event pending: no unregistration and no new registration set.
 - Event complete: old set can be released and next set admitted.
 - CUDA event query error: conservative retention and fallback.
+- CUDA event creation failure followed by successful stream sync: fence state returns to idle.
+- CUDA event creation/record failure followed by failed stream sync: unknown-fence state blocks layer rotation; a later successful device sync permits release.
+- Event-record failure must never be treated as completion based on a previously recorded event.
 - Segmented three-part copy: the fence covers all parts, including parts in different mappings.
 - Two transfer streams: no release until both complete.
 - Shutdown with outstanding transfer: wait then unmap.
