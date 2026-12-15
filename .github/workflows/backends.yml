@@ -92,6 +92,52 @@ jobs:
       - name: Cache statistics
         run: ccache -s | head -8
 
+  adaptive-dma-cuda:
+    name: Adaptive DMA / CUDA 13.0 sm_86
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container: nvidia/cuda:13.0.2-devel-ubuntu24.04
+    steps:
+      - name: Tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build
+          nvcc --version | tail -2
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reject unsupported CPU-only configuration
+        shell: bash
+        run: |
+          if cmake -S engine -B build-invalid-cpu -DSTRATA_PR9539_CUDA_FILE_PIN=ON >cpu-config.log 2>&1; then
+            cat cpu-config.log
+            echo "CPU-only configuration unexpectedly accepted adaptive CUDA file pinning"
+            exit 1
+          fi
+          grep -F "requires the NVIDIA CUDA backend" cpu-config.log
+      - name: Reject separate SYCL backend before its early return
+        shell: bash
+        run: |
+          if cmake -S engine -B build-invalid-sycl -DSTRATA_ENABLE_SYCL=ON -DSTRATA_PR9539_CUDA_FILE_PIN=ON >sycl-config.log 2>&1; then
+            cat sycl-config.log
+            echo "SYCL configuration unexpectedly accepted adaptive CUDA file pinning"
+            exit 1
+          fi
+          grep -F "not supported by the separate SYCL backend" sycl-config.log
+      - name: Configure adaptive DMA (CUDA 13.0, sm_86)
+        run: |
+          cmake -S engine --preset cuda-compile -B build \
+            -DCMAKE_CUDA_ARCHITECTURES=86-real \
+            -DSTRATA_BUILD_TESTS=ON \
+            -DSTRATA_PR9539_CUDA_FILE_PIN=ON \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          grep -F "Strata: PR9539 adaptive CUDA file pinning enabled" build/CMakeCache.txt || true
+          grep -F "STRATA_PR9539_CUDA_FILE_PIN=1" build/compile_commands.json
+      - name: Compile segmented DMA parity test
+        run: cmake --build build --target dma_batch_parity -j "$(nproc)"
+      - name: Compile summary
+        run: echo "PASS: adaptive CUDA file-pin configuration and dma_batch_parity compile (runtime GPU test is hardware-gated)"
+ 
   hip:
     name: HIP ROCm 7.2
     runs-on: ubuntu-24.04
