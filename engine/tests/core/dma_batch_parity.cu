@@ -175,7 +175,7 @@ int main(int argc, char** argv) {
         storage[n - 1][2].dst_offset = 100; // overlaps gate [0,128)
         if (strata::core::copy_expert_parts(device, parts.data(), counts.data(), n, blob_bytes,
                                              copy, 0, direct_slots.data()) == cudaSuccess) {
-            std::fprintf(stderr, "expected overlapping segmented destination rejection\\n");
+            std::fprintf(stderr, "expected overlapping segmented destination rejection\n");
             return 2;
         }
         (void)cudaGetLastError();
@@ -184,7 +184,7 @@ int main(int argc, char** argv) {
         for (size_t b = 0; b < span; ++b)
             if (out[b] != 0x3c) { std::fprintf(stderr, "overlapping submission enqueued part copies\\n"); return 2; }
         storage[n - 1][2].dst_offset = saved_overlap_offset;
-        std::printf("PASS: segmented expert parts staging/direct/mixed parity and bounds\\n");
+        std::printf("PASS: segmented expert parts staging/direct/mixed parity and bounds\n");
     }
 
     // Interleaved copy-only diagnostic at representative expert sizes/counts.
