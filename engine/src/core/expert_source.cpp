@@ -4004,7 +4004,7 @@ void FileExpertSource::begin_pcie_layer(int64_t layer, const int32_t* ids, int64
                     else { (void) cudaGetLastError(); can_replace = false; }
                 }
             }
-            if (can_replace) {            if (can_replace) {
+            if (can_replace) {
                 if (adaptive_file_pin_event_ != nullptr) {
                     (void) cudaEventDestroy((cudaEvent_t) adaptive_file_pin_event_);
                     adaptive_file_pin_event_ = nullptr;
