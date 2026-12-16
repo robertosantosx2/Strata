@@ -797,6 +797,10 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(aux_cpus_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(aux_cpus_test PRIVATE Threads::Threads)
   add_test(NAME aux_cpus_test COMMAND aux_cpus_test)
+  # KVarN: 128-token canonical tile mapping and sequence-wide accepted-prefix publication (CPU-only contract model).
+  add_executable(kvarn_qsa_contract_test src/core/kvarn_qsa_contract_test.cpp)
+  target_include_directories(kvarn_qsa_contract_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME kvarn_qsa_contract_test COMMAND kvarn_qsa_contract_test)
 endif()
 endmacro()
 
