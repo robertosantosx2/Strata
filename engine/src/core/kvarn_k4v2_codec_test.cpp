@@ -57,6 +57,13 @@ int main() {
         require(layout.raw_bytes == 26880, "raw tile bytes");
         require(layout.aligned_bytes == 32768, "aligned tile bytes");
 
+        rejected = false;
+        Config unsupported = cfg;
+        unsupported.group = 127;
+        try { (void)make_layout(unsupported); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected, "reject K group that cannot be nibble-packed");
+
         std::vector<float> k(cfg.group * cfg.head_dim);
         std::vector<float> v(cfg.group * cfg.head_dim);
         for (std::size_t t = 0; t < cfg.group; ++t)
