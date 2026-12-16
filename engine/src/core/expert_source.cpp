@@ -1737,8 +1737,20 @@ void FileExpertSource::close() {
 #if defined(__linux__) && defined(STRATA_PR9539_CUDA_FILE_PIN)
     {
         std::lock_guard<std::mutex> pin_lk(adaptive_file_pin_mu_);
-        if (adaptive_file_pin_event_live_ && adaptive_file_pin_event_ != nullptr) {
-            const cudaError_t done = cudaEventSynchronize((cudaEvent_t) adaptive_file_pin_event_);
+        if (adaptive_file_pin_fence_unknown_) {
+            const cudaError_t sync = cudaDeviceSynchronize();
+            if (sync != cudaSuccess) {
+                (void) cudaGetLastError();
+                adaptive_file_pin_cleanup_safe = false;
+                std::fprintf(stderr, "strata: CUDA could not confirm completion of adaptive file DMA; retaining mmap until process exit\n");
+            } else {
+                adaptive_file_pin_fence_unknown_ = false;
+                adaptive_file_pin_event_live_ = false;
+            }
+        } else if (adaptive_file_pin_event_live_) {
+            const cudaError_t done = adaptive_file_pin_event_ != nullptr
+                ? cudaEventSynchronize((cudaEvent_t) adaptive_file_pin_event_)
+                : cudaErrorUnknown;
             if (done != cudaSuccess) {
                 (void) cudaGetLastError();
                 const cudaError_t sync = cudaDeviceSynchronize();
@@ -2492,18 +2504,35 @@ void FileExpertSource::note_async_read(const uint8_t* blob, void* stream) {
         cudaEvent_t ev = nullptr;
         if (cudaEventCreateWithFlags(&ev, cudaEventDisableTiming) != cudaSuccess) {
             (void) cudaGetLastError();
-            (void) cudaStreamSynchronize((cudaStream_t) stream);
+            // The DMA was already enqueued. A failed fallback synchronization leaves its
+            // completion unknown; latch that state so rotation/close must prove quiescence.
+            adaptive_file_pin_event_live_ = true;
+            adaptive_file_pin_fence_unknown_ = true;
+            if (cudaStreamSynchronize((cudaStream_t) stream) == cudaSuccess) {
+                adaptive_file_pin_event_live_ = false;
+                adaptive_file_pin_fence_unknown_ = false;
+            }
+            else
+                (void) cudaGetLastError();
             return;
         }
         adaptive_file_pin_event_ = (void*) ev;
     }
     if (cudaEventRecord((cudaEvent_t) adaptive_file_pin_event_, (cudaStream_t) stream) != cudaSuccess) {
         (void) cudaGetLastError();
-        (void) cudaStreamSynchronize((cudaStream_t) stream);
-        adaptive_file_pin_event_live_ = false;
+        // Do not report completion unless the fallback stream fence succeeds.
+        adaptive_file_pin_event_live_ = true;
+        adaptive_file_pin_fence_unknown_ = true;
+        if (cudaStreamSynchronize((cudaStream_t) stream) == cudaSuccess) {
+            adaptive_file_pin_event_live_ = false;
+            adaptive_file_pin_fence_unknown_ = false;
+        }
+        else
+            (void) cudaGetLastError();
         return;
     }
     adaptive_file_pin_event_live_ = true;
+    adaptive_file_pin_fence_unknown_ = false;
     strata::core::pr9539_diag::note_adaptive_file_pin_dma_blob();
 #endif
 }
@@ -3915,7 +3944,7 @@ void RouterLookahead::run() {
 }
 
 #if defined(__linux__) && defined(STRATA_PR9539_CUDA_FILE_PIN)
-// Opt-in, bounded pinning for only the routed experts in one experts.bin layer.
+// Opt-in, bounded pinning for routed file-backed experts (experts.bin or mapped GGUF roles).
 // The selected blobs' page ranges are merged before registration, avoiding overlapping cudaHostRegister calls.
 static uint64_t adaptive_file_pin_budget_bytes() {
     static const uint64_t bytes = [] {
@@ -3947,15 +3976,33 @@ static bool adaptive_file_pin_bounds(const uint8_t* blob, uint64_t bytes, uintpt
 void FileExpertSource::begin_pcie_layer(int64_t layer, const int32_t* ids, int64_t k) {
 #if defined(__linux__) && defined(STRATA_PR9539_CUDA_FILE_PIN)
     const uint64_t pin_budget = adaptive_file_pin_budget_bytes();
-    if (pin_budget != 0 && ids != nullptr && k > 0 && !complement_ready_ && !staged() && role_ptr_.empty() &&
-        direct_.empty() && !unmapped_ && base_ != nullptr && layer >= 0 && layer < n_layers_) {
+    if (pin_budget != 0 && ids != nullptr && k > 0 && !complement_ready_ && direct_.empty() && !io_pf_ &&
+        !unmapped_ && base_ != nullptr && layer >= 0 && layer < n_layers_) {
         std::lock_guard<std::mutex> pin_lk(adaptive_file_pin_mu_);
         if (adaptive_file_pin_layer_ != layer || adaptive_file_pin_ranges_.empty()) {
             bool can_replace = true;
-            if (adaptive_file_pin_event_live_ && adaptive_file_pin_event_ != nullptr) {
-                const cudaError_t q = cudaEventQuery((cudaEvent_t) adaptive_file_pin_event_);
-                if (q != cudaSuccess) can_replace = false;
-                else adaptive_file_pin_event_live_ = false;
+            if (adaptive_file_pin_fence_unknown_) {
+                const cudaError_t sync = cudaDeviceSynchronize();
+                if (sync == cudaSuccess) {
+                    adaptive_file_pin_fence_unknown_ = false;
+                    adaptive_file_pin_event_live_ = false;
+                } else { (void) cudaGetLastError(); can_replace = false; }
+            } else if (adaptive_file_pin_event_live_) {
+                if (adaptive_file_pin_event_ != nullptr) {
+                    const cudaError_t q = cudaEventQuery((cudaEvent_t) adaptive_file_pin_event_);
+                    if (q == cudaSuccess) adaptive_file_pin_event_live_ = false;
+                    else if (q == cudaErrorNotReady) can_replace = false;
+                    else {
+                        (void) cudaGetLastError();
+                        const cudaError_t sync = cudaDeviceSynchronize();
+                        if (sync == cudaSuccess) adaptive_file_pin_event_live_ = false;
+                        else { (void) cudaGetLastError(); can_replace = false; }
+                    }
+                } else {
+                    const cudaError_t sync = cudaDeviceSynchronize();
+                    if (sync == cudaSuccess) adaptive_file_pin_event_live_ = false;
+                    else { (void) cudaGetLastError(); can_replace = false; }
+                }
             }
             if (can_replace) {
                 if (adaptive_file_pin_event_ != nullptr) {
@@ -3977,26 +4024,72 @@ void FileExpertSource::begin_pcie_layer(int64_t layer, const int32_t* ids, int64
                 if (adaptive_file_pin_ranges_.empty()) {
                     adaptive_file_pin_layer_ = -1;
                     const uintptr_t page = adaptive_file_pin_page_size();
-                    const uintptr_t map_lo = (uintptr_t) base_;
-                    const uintptr_t map_hi = map_lo + (uintptr_t) mapped_bytes_;
-                    const uintptr_t map_hi_page = (map_hi + page - 1) & ~(page - 1);
-                    std::vector<std::pair<uintptr_t, uintptr_t>> ranges;
-                    const uint64_t blob_bytes = layer_blob_bytes_[(size_t) layer];
-                    if (blob_bytes != 0) {
+                    // Keep ranges partitioned by owning mmap. Adjacent virtual addresses from two different
+                    // GGUF shard mappings must never be coalesced into one cudaHostRegister call.
+                    std::vector<std::vector<std::pair<uintptr_t, uintptr_t>>> by_mapping(maps_.size() + 1);
+                    const bool gguf_roles = !role_ptr_.empty();
+                    if (!gguf_roles) {
+                        const uintptr_t map_lo = (uintptr_t) base_;
+                        if (mapped_bytes_ <= UINTPTR_MAX - map_lo) {
+                            const uintptr_t map_hi = map_lo + (uintptr_t) mapped_bytes_;
+                            if (map_hi <= UINTPTR_MAX - (page - 1)) {
+                                const uintptr_t map_hi_page = (map_hi + page - 1) & ~(page - 1);
+                                const uint64_t blob_bytes = layer_blob_bytes_[(size_t) layer];
+                                if (blob_bytes != 0) {
+                                    for (int64_t i = 0; i < k; ++i) {
+                                        const int32_t e = ids[i];
+                                        if (e < 0 || e >= n_expert_) continue;
+                                        const uint8_t* b = mapped_blob(layer, e);
+                                        uintptr_t lo = 0, hi = 0;
+                                        if (adaptive_file_pin_bounds(b, blob_bytes, page, map_lo, map_hi_page, lo, hi))
+                                            by_mapping.back().emplace_back(lo, hi);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
                         for (int64_t i = 0; i < k; ++i) {
                             const int32_t e = ids[i];
                             if (e < 0 || e >= n_expert_) continue;
-                            const uint8_t* b = mapped_blob(layer, e);
-                            uintptr_t lo = 0, hi = 0;
-                            if (adaptive_file_pin_bounds(b, blob_bytes, page, map_lo, map_hi_page, lo, hi))
-                                ranges.emplace_back(lo, hi);
+                            Span sp[3];
+                            if (spans(layer, e, sp) != 3) continue;
+                            std::pair<uintptr_t, uintptr_t> expert_ranges[3]{};
+                            int mapping_ids[3]{};
+                            bool valid = true;
+                            for (int r = 0; r < 3; ++r) {
+                                const size_t role_index = (size_t) (3 * layer + r);
+                                const int fi = role_file_[role_index];
+                                if (fi < 0 || (size_t)fi >= maps_.size()) { valid = false; break; }
+                                const Map& mapping = maps_[(size_t)fi];
+                                const uintptr_t map_lo = (uintptr_t) mapping.base;
+                                if (mapping.base == nullptr || mapping.bytes > UINTPTR_MAX - map_lo) { valid = false; break; }
+                                const uintptr_t map_hi = map_lo + (uintptr_t) mapping.bytes;
+                                if (map_hi > UINTPTR_MAX - (page - 1)) { valid = false; break; }
+                                const uintptr_t map_hi_page = (map_hi + page - 1) & ~(page - 1);
+                                uintptr_t lo = 0, hi = 0;
+                                if (!adaptive_file_pin_bounds(sp[r].p, sp[r].n, page, map_lo, map_hi_page, lo, hi)) {
+                                    valid = false;
+                                    break;
+                                }
+                                expert_ranges[r] = {lo, hi};
+                                mapping_ids[r] = fi;
+                            }
+                            if (valid)
+                                for (int r = 0; r < 3; ++r)
+                                    by_mapping[(size_t)mapping_ids[r]].push_back(expert_ranges[r]);
                         }
                     }
-                    std::sort(ranges.begin(), ranges.end());
+
                     std::vector<std::pair<uintptr_t, uintptr_t>> merged;
-                    for (const auto& r : ranges) {
-                        if (merged.empty() || r.first > merged.back().second) merged.push_back(r);
-                        else merged.back().second = std::max(merged.back().second, r.second);
+                    for (auto& ranges : by_mapping) {
+                        std::sort(ranges.begin(), ranges.end());
+                        std::vector<std::pair<uintptr_t, uintptr_t>> local;
+                        for (const auto& r : ranges) {
+                            if (local.empty() || r.first > local.back().second) local.push_back(r);
+                            else local.back().second = std::max(local.back().second, r.second);
+                        }
+                        // Append mapping-local ranges without merging across adjacent shard mappings.
+                        merged.insert(merged.end(), local.begin(), local.end());
                     }
                     uint64_t total = 0;
                     bool fits = !merged.empty();
@@ -4026,7 +4119,7 @@ void FileExpertSource::begin_pcie_layer(int64_t layer, const int32_t* ids, int64
                                 registered.swap(rollback_failed);
                                 if (!registered.empty()) {
                                     adaptive_file_pin_ranges_.swap(registered);
-                                    adaptive_file_pin_layer_ = -1;  // tracked for cleanup, never admitted after a partial setup
+                                    adaptive_file_pin_layer_ = -1;  // tracked for cleanup, never admitted after partial setup
                                 }
                                 break;
                             }
@@ -5525,19 +5618,48 @@ const uint8_t* FileExpertSource::blob(int64_t layer, int64_t expert) {
 bool FileExpertSource::pinned(int64_t layer, int64_t expert) const {
     if (layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_) return false;
 #if defined(__linux__) && defined(STRATA_PR9539_CUDA_FILE_PIN)
-    if (adaptive_file_pin_budget_bytes() != 0 && !complement_ready_ && !staged() && role_ptr_.empty() &&
-        direct_.empty() && !unmapped_) {
+    if (adaptive_file_pin_budget_bytes() != 0 && !complement_ready_ && direct_.empty() && !io_pf_ &&
+        !unmapped_ && base_ != nullptr) {
         std::lock_guard<std::mutex> pin_lk(adaptive_file_pin_mu_);
         if (adaptive_file_pin_layer_ == layer) {
-            const uint8_t* b = mapped_blob(layer, expert);
-            uintptr_t lo = 0, hi = 0;
             const uintptr_t page = adaptive_file_pin_page_size();
-            const uintptr_t map_lo = (uintptr_t) base_;
-            const uintptr_t map_hi = map_lo + (uintptr_t) mapped_bytes_;
-            const uintptr_t map_hi_page = (map_hi + page - 1) & ~(page - 1);
-            if (adaptive_file_pin_bounds(b, layer_blob_bytes_[(size_t) layer], page, map_lo, map_hi_page, lo, hi))
-                for (const auto& range : adaptive_file_pin_ranges_)
-                    if (lo >= range.first && hi <= range.first + range.second) return true;
+            if (role_ptr_.empty()) {
+                const uint8_t* b = mapped_blob(layer, expert);
+                uintptr_t lo = 0, hi = 0;
+                const uintptr_t map_lo = (uintptr_t) base_;
+                if (mapped_bytes_ > UINTPTR_MAX - map_lo) return false;
+                const uintptr_t map_hi = map_lo + (uintptr_t) mapped_bytes_;
+                if (map_hi > UINTPTR_MAX - (page - 1)) return false;
+                const uintptr_t map_hi_page = (map_hi + page - 1) & ~(page - 1);
+                if (adaptive_file_pin_bounds(b, layer_blob_bytes_[(size_t) layer], page,
+                                             map_lo, map_hi_page, lo, hi))
+                    for (const auto& range : adaptive_file_pin_ranges_)
+                        if (lo >= range.first && hi <= range.first + range.second) return true;
+            } else {
+                // A GGUF expert is eligible only when all three role spans are covered by registered
+                // ranges in their own shard mappings; pinning one or two roles is never sufficient.
+                Span sp[3];
+                if (spans(layer, expert, sp) != 3) return false;
+                for (int r = 0; r < 3; ++r) {
+                    const size_t role_index = (size_t) (3 * layer + r);
+                    const int fi = role_file_[role_index];
+                    if (fi < 0 || (size_t)fi >= maps_.size()) return false;
+                    const Map& mapping = maps_[(size_t)fi];
+                    const uintptr_t map_lo = (uintptr_t) mapping.base;
+                    if (mapping.base == nullptr || mapping.bytes > UINTPTR_MAX - map_lo) return false;
+                    const uintptr_t map_hi = map_lo + (uintptr_t) mapping.bytes;
+                    if (map_hi > UINTPTR_MAX - (page - 1)) return false;
+                    const uintptr_t map_hi_page = (map_hi + page - 1) & ~(page - 1);
+                    uintptr_t lo = 0, hi = 0;
+                    if (!adaptive_file_pin_bounds(sp[r].p, sp[r].n, page,
+                                                  map_lo, map_hi_page, lo, hi)) return false;
+                    bool covered = false;
+                    for (const auto& range : adaptive_file_pin_ranges_)
+                        if (lo >= range.first && hi <= range.first + range.second) { covered = true; break; }
+                    if (!covered) return false;
+                }
+                return true;
+            }
         }
     }
 #endif
@@ -5846,7 +5968,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             std::fputc(10, route_dump);
         }
         // STRATA_PCIE_BALANCE (opt-in, #1548): the count comes from the measured CPU and GPU costs instead of the share
-        const bool pcie_ok = (d.pcie_num > 0 || d.pcie_model.on) && d.src->pcie_layer(d.layers);
+        const bool pcie_ok = (d.pcie_num > 0 || d.pcie_model.on) &&
+                             (d.plan->pcie_mode == 0 || d.src->pcie_layer(d.layers));
         int m = pcie_ok ? d.pcie_model.pick(nmiss, (nmiss * d.pcie_num) >> 8) : 0;
         // STRATA_PCIE_MIN1 (opt-in): the share rounds to 0 for 1-2 misses per layer, so the PCIe lane idles on the typical
         // decode step; with >= 2 misses give it at least one (the last in routing order).  It only flies if its blob is
@@ -5855,7 +5978,10 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         if (pcie_min1 && pcie_ok && m < 1 && nmiss >= 2) m = 1;
         int miss_rank = 0, groups = 0, entries = 0, fetches = 0;
         GpuPlanSink& P = *d.plan;
-        const uint8_t* dma_src[64];
+        const uint64_t bb = lay.blob_bytes(d.layers);
+        BlobPart dma_parts[64][3];
+        const BlobPart* dma_src[64];
+        int dma_part_counts[64];
         int64_t pcie_i0[64];
         // STRATA_ADAPT_FETCH: the share is the layer's most-routed misses, and the ones the tier would swap in are copied
         // into a slot as they are fetched (ExpertDispatch::fetch_admit)
@@ -5899,11 +6025,20 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                     kd = 0;                        // Foresight: a landed swap-space slot holds it - a GPU group like a hit
                 } else {
                     if (d.fs != nullptr) d.fs->note_miss(d.src, d.layers, e);
-                    if ((fetch_on ? pick[q] : miss_rank >= nmiss - m) && fetches < P.staging_cap && fetches < 64) {
-                        const uint8_t* src = d.src->pinned(d.layers, e) ? d.src->blob(d.layers, e) : nullptr;
-                        if (src != nullptr) {
+                    if ((fetch_on ? pick[q] : miss_rank >= nmiss - m) && fetches < P.staging_cap && fetches < 64 &&
+                        d.src->pinned(d.layers, e)) {
+                        int np = d.src->blob_parts(d.layers, e, dma_parts[fetches]);
+                        if (np < 1 || np > 3) {
+                            const uint8_t* src = d.src->blob(d.layers, e);
+                            if (src != nullptr) {
+                                dma_parts[fetches][0] = {src, bb, 0};
+                                np = 1;
+                            }
+                        }
+                        if (np >= 1 && np <= 3) {
                             kd = 1;
-                            dma_src[fetches] = src;
+                            dma_src[fetches] = dma_parts[fetches];
+                            dma_part_counts[fetches] = np;
                             pcie_i0[fetches] = i0;
                             ++fetches;
                         }
@@ -5925,7 +6060,6 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             ++groups;
         }
         P.start[groups] = entries;
-        const uint64_t bb = lay.blob_bytes(d.layers);
         for (int q = 0; q < fetches; ++q) {       // the PCIe groups: staging slot q, entries after the VRAM ones
             const int64_t i0 = pcie_i0[q];
             P.ptr2[q] = P.pcie_mode != 0 ? (unsigned long long) d.src->device_alias(d.layers, ids[i0])
@@ -5999,7 +6133,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             pt("publish", fetches);
             if (P.publish) P.publish(P.ctx);
             pt("fetch", fetches);
-            if (P.fetch) P.fetch(P.ctx, dma_src, P.pcie_mode != 0 ? 0 : fetches, (size_t) bb, d.src);   // the copy engine, beside the CPU's work
+            if (P.fetch) P.fetch(P.ctx, dma_src, dma_part_counts, P.pcie_mode != 0 ? 0 : fetches,
+                               (size_t) bb, d.src);   // the copy engine, beside the CPU's work
         }
     } else {
         for (int64_t i = 0; i < n; ++i) {

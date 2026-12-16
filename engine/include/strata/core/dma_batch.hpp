@@ -133,4 +133,69 @@ inline cudaError_t copy_expert_blobs(uint8_t* dst, const uint8_t* const* src, in
     return copy_blobs(d, s, b, (size_t) n, stream, batch_mode);
 }
 
+
+/// One mapped piece of an expert blob. The source remains responsible for keeping every
+/// host range alive until the copy stream's completion fence has fired.
+struct ExpertDmaPart {
+    const uint8_t* src = nullptr;
+    uint64_t bytes = 0;
+    uint64_t dst_offset = 0;
+};
+
+/// Copy up to three independently mapped pieces for each expert into its logical blob slot.
+/// dst2[i] selects a direct VRAM slot; otherwise the expert is copied to dst + i*blob_bytes.
+/// Validation is completed for the whole submission before any DMA is enqueued.
+inline cudaError_t copy_expert_parts(uint8_t* dst, const ExpertDmaPart* const* parts,
+                                     const int* part_counts, int n, size_t blob_bytes,
+                                     cudaStream_t stream, int batch_mode,
+                                     const unsigned long long* dst2 = nullptr) {
+    if (n <= 0) return cudaSuccess;
+    if (n > 64 || parts == nullptr || part_counts == nullptr || blob_bytes == 0) return cudaErrorInvalidValue;
+
+    // A verify window has at most 64 PCIe experts and each mapped GGUF expert has at most three roles.
+    // Fixed arrays avoid per-layer heap allocation in the decode hot path.
+    std::array<void*, 64 * 3> destinations{};
+    std::array<const void*, 64 * 3> sources{};
+    std::array<size_t, 64 * 3> sizes{};
+    size_t total_parts = 0;
+
+    for (int i = 0; i < n; ++i) {
+        const int count = part_counts[i];
+        if (count < 1 || count > 3 || parts[i] == nullptr) return cudaErrorInvalidValue;
+        const bool direct = dst2 != nullptr && dst2[i] != 0;
+        if (!direct && dst == nullptr) return cudaErrorInvalidValue;
+        if (!direct && (size_t)i > SIZE_MAX / blob_bytes) return cudaErrorInvalidValue;
+        uint8_t* base = direct
+            ? reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(dst2[i]))
+            : dst + (size_t)i * blob_bytes;
+        for (int j = 0; j < count; ++j) {
+            const ExpertDmaPart& part = parts[i][j];
+            if (part.src == nullptr || part.bytes == 0 || part.dst_offset > blob_bytes ||
+                part.bytes > (uint64_t)blob_bytes - part.dst_offset ||
+                part.bytes > (uint64_t)SIZE_MAX) return cudaErrorInvalidValue;
+            const uint64_t part_end = part.dst_offset + part.bytes;
+            for (int k = 0; k < j; ++k) {
+                const ExpertDmaPart& previous = parts[i][k];
+                const uint64_t previous_end = previous.dst_offset + previous.bytes;
+                if (part.dst_offset < previous_end && previous.dst_offset < part_end)
+                    return cudaErrorInvalidValue;  // overlapping role destinations are never a valid blob layout
+            }
+            destinations[total_parts] = base + (size_t)part.dst_offset;
+            sources[total_parts] = part.src;
+            sizes[total_parts] = (size_t)part.bytes;
+            ++total_parts;
+        }
+    }
+    // Keep each CUDA batch within copy_blobs' 128-entry limit instead of degrading a 64-expert/3-role
+    // window into 192 individual submissions. All descriptors were validated before the first chunk is queued.
+    for (size_t offset = 0; offset < total_parts; offset += 128) {
+        size_t count = total_parts - offset;
+        if (count > 128) count = 128;
+        const cudaError_t e = copy_blobs(destinations.data() + offset, sources.data() + offset,
+                                         sizes.data() + offset, count, stream, batch_mode);
+        if (e != cudaSuccess) return e;
+    }
+    return cudaSuccess;
+}
+
 }  // namespace strata::core
