@@ -6,6 +6,7 @@
 #define INKLING_DEFINE_STBI 1
 #include "ink_backend.h"
 #include "ink_cold_store.hpp"
+#include "ink_cold_store_source_policy.hpp"
 #include "ink_vision.h"
 #include "strata/core/moe_wave_plan.hpp"
 #include "strata/core/router_lookahead_v2.hpp"
@@ -245,21 +246,13 @@ public:
             total_exp_bytes += e.body_bytes;
             max_exp_bytes = std::max<size_t>(max_exp_bytes, e.body_bytes);
         }
-        const bool need_cold_ssd = opts.ssd_experts || (ram_cap_bytes < total_exp_bytes);
-        size_t preload_cap = ram_cap_bytes;
-        size_t cold_ring_bytes = 0;
-        if (need_cold_ssd) {
-            if (opts.ssd_experts && opts.ram_experts_gb <= 0.0) {
-                preload_cap = 0;
-                cold_ring_bytes = 512ULL << 20;  // bounded 512 MiB O_DIRECT/NO_BUFFERING LRU ring
-            } else if (ram_cap_bytes == 0) {
-                preload_cap = 0;
-                cold_ring_bytes = 256ULL << 20;  // minimum bounded LRU ring when --ram-experts-gb 0
-            } else {
-                cold_ring_bytes = std::min<size_t>(512ULL << 20, std::max<size_t>(128ULL << 20, ram_cap_bytes / 4));
-                preload_cap = (ram_cap_bytes > cold_ring_bytes) ? (ram_cap_bytes - cold_ring_bytes) : 0;
-            }
-        }
+        // Native ColdStore descriptors use physical Section 4 offsets; adapter formats stay on read_expert_body().
+        const bool native_strata = model.is_native_strata();
+        const auto cold_policy = strata::inkling2::make_cold_store_source_policy(
+            native_strata, opts.ssd_experts, opts.ram_experts_gb, ram_cap_bytes, total_exp_bytes);
+        const bool need_cold_ssd = cold_policy.use_native_cold_store;
+        const size_t preload_cap = cold_policy.preload_cap_bytes;
+        const size_t cold_ring_bytes = cold_policy.ring_bytes;
         size_t loaded_bytes = 0;
         size_t n_loaded = 0;
         for (uint16_t idx : model.vram_load_order) {
@@ -269,7 +262,7 @@ public:
             loaded_bytes += dir[idx].body_bytes;
             ++n_loaded;
         }
-        if (n_loaded < dir.size() && max_exp_bytes > 0) {
+        if (native_strata && n_loaded < dir.size() && max_exp_bytes > 0) {
             std::vector<InkColdExpertDesc> cdescs(dir.size());
             const uint64_t sec4_off = model.rd.header().sections[4].file_offset;
             for (size_t i = 0; i < dir.size(); ++i) {

@@ -1,0 +1,46 @@
+name: ColdStore native-offset regression
+
+on:
+  push:
+    branches:
+      - research/coldstore-native-offset-safety-20261216
+    paths:
+      - .github/workflows/coldstore-native-offset-safety.yml
+      - engine/cmake/backends/cpu.cmake
+      - engine/src/inkling2/ink_cpu_backend.cpp
+      - engine/tests/core/ink_cold_store_native_file_test.cpp
+      - engine/tests/core/strata_native_artifact_coldstore_test.cpp
+  pull_request:
+    branches:
+      - integration/upstream-main-20261216
+    paths:
+      - .github/workflows/coldstore-native-offset-safety.yml
+      - engine/cmake/backends/cpu.cmake
+      - engine/src/inkling2/ink_cpu_backend.cpp
+      - engine/tests/core/ink_cold_store_native_file_test.cpp
+      - engine/tests/core/strata_native_artifact_coldstore_test.cpp
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-coldstore:
+    name: CPU build and native ColdStore regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build zstd libzstd-dev
+      - name: Configure CPU check preset
+        run: cmake -S engine --preset cpu-check
+      - name: Build engine and focused regressions
+        run: |
+          cmake --build engine/build/cpu-check --target strata ink_cold_store_native_file_test strata_native_artifact_coldstore_test --parallel 2
+      - name: Run native ColdStore regressions
+        run: |
+          ctest --test-dir engine/build/cpu-check -R '^(ink_cold_store_native_file_test|strata_native_artifact_coldstore_test)$' --output-on-failure
