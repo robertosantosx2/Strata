@@ -799,6 +799,10 @@ if(STRATA_BUILD_TESTS)
   add_test(NAME aux_cpus_test COMMAND aux_cpus_test)
 
   # Native .strata physical-extent regression for InkColdStore.
+  add_executable(ink_cold_store_source_policy_test tests/core/ink_cold_store_source_policy_test.cpp)
+  target_include_directories(ink_cold_store_source_policy_test PRIVATE include src/inkling2)
+  add_test(NAME ink_cold_store_source_policy_test COMMAND ink_cold_store_source_policy_test)
+
   add_executable(ink_cold_store_native_file_test tests/core/ink_cold_store_native_file_test.cpp)
   target_include_directories(ink_cold_store_native_file_test PRIVATE include src/inkling2)
   target_link_libraries(ink_cold_store_native_file_test PRIVATE Threads::Threads)
