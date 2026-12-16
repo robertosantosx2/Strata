@@ -1,32 +1,43 @@
-name: KVarN K4V2 CPU codec
+name: KVarN CPU contract checks
 
 on:
   pull_request:
+    branches:
+      - "research/kvarn-runtime-integration-20261216"
     paths:
-      - "engine/include/strata/core/kvarn_k4v2.hpp"
-      - "engine/src/core/kvarn_k4v2_codec_test.cpp"
+      - "engine/include/strata/core/kvarn_*.hpp"
+      - "engine/src/core/kvarn_*_test.cpp"
+      - "engine/cmake/backends/cpu.cmake"
       - ".github/workflows/kvarn-k4v2-cpu.yml"
   push:
     branches:
       - "research/kvarn-runtime-integration-20261216"
     paths:
-      - "engine/include/strata/core/kvarn_k4v2.hpp"
-      - "engine/src/core/kvarn_k4v2_codec_test.cpp"
+      - "engine/include/strata/core/kvarn_*.hpp"
+      - "engine/src/core/kvarn_*_test.cpp"
+      - "engine/cmake/backends/cpu.cmake"
       - ".github/workflows/kvarn-k4v2-cpu.yml"
 
 permissions:
   contents: read
 
 jobs:
-  cpu-codec:
+  cpu-contracts:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile CPU codec test
+      - name: Compile and run K4V2 codec
         run: |
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic \
-            -I engine/include \
-            engine/src/core/kvarn_k4v2_codec_test.cpp \
-            -o /tmp/kvarn_k4v2_codec_test
-      - name: Run CPU codec test
-        run: /tmp/kvarn_k4v2_codec_test
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -I engine/include \
+            engine/src/core/kvarn_k4v2_codec_test.cpp -o /tmp/kvarn_codec
+          /tmp/kvarn_codec
+      - name: Compile and run QSA mapping and transaction contract
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -I engine/include \
+            engine/src/core/kvarn_qsa_contract_test.cpp -o /tmp/kvarn_qsa
+          /tmp/kvarn_qsa
+      - name: Compile and run storage staging contract
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -I engine/include \
+            engine/src/core/kvarn_qsa_storage_contract_test.cpp -o /tmp/kvarn_storage
+          /tmp/kvarn_storage
