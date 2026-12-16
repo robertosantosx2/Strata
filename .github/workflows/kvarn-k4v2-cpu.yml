@@ -1,0 +1,32 @@
+name: KVarN K4V2 CPU codec
+
+on:
+  pull_request:
+    paths:
+      - "engine/include/strata/core/kvarn_k4v2.hpp"
+      - "engine/src/core/kvarn_k4v2_codec_test.cpp"
+      - ".github/workflows/kvarn-k4v2-cpu.yml"
+  push:
+    branches:
+      - "research/kvarn-runtime-integration-20261216"
+    paths:
+      - "engine/include/strata/core/kvarn_k4v2.hpp"
+      - "engine/src/core/kvarn_k4v2_codec_test.cpp"
+      - ".github/workflows/kvarn-k4v2-cpu.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-codec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile CPU codec test
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic \
+            -I engine/include \
+            engine/src/core/kvarn_k4v2_codec_test.cpp \
+            -o /tmp/kvarn_k4v2_codec_test
+      - name: Run CPU codec test
+        run: /tmp/kvarn_k4v2_codec_test
