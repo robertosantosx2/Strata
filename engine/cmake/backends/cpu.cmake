@@ -801,6 +801,10 @@ if(STRATA_BUILD_TESTS)
   add_executable(kvarn_qsa_contract_test src/core/kvarn_qsa_contract_test.cpp)
   target_include_directories(kvarn_qsa_contract_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME kvarn_qsa_contract_test COMMAND kvarn_qsa_contract_test)
+  # KVarN: canonical 128-token tile accounting and FP16 tail staging publication.
+  add_executable(kvarn_qsa_storage_contract_test src/core/kvarn_qsa_storage_contract_test.cpp)
+  target_include_directories(kvarn_qsa_storage_contract_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME kvarn_qsa_storage_contract_test COMMAND kvarn_qsa_storage_contract_test)
   # KVarN: CPU K4V2 tile codec reference and deterministic round-trip/layout checks.
   add_executable(kvarn_k4v2_codec_test src/core/kvarn_k4v2_codec_test.cpp)
   target_include_directories(kvarn_k4v2_codec_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
