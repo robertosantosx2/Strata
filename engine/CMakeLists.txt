@@ -1035,7 +1035,9 @@ if(STRATA_BUILD_TESTS)
 endif()
 
 # CUDA-only byte-parity and ordering test for independent and segmented expert uploads.
-if(STRATA_BUILD_TESTS AND STRATA_ENABLE_CUDA AND NOT STRATA_HIP_GFX906)
+# The engine CMake entry can be reached through more than one parent build path; guard the
+# global target/test names so repeated inclusion does not register them twice.
+if(STRATA_BUILD_TESTS AND STRATA_ENABLE_CUDA AND NOT STRATA_HIP_GFX906 AND NOT TARGET dma_batch_parity)
   add_executable(dma_batch_parity tests/core/dma_batch_parity.cu)
   target_include_directories(dma_batch_parity PRIVATE ${PROJECT_SOURCE_DIR}/include)
   target_link_libraries(dma_batch_parity PRIVATE CUDA::cudart)
