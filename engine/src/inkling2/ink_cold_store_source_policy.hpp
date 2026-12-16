@@ -20,7 +20,6 @@ inline ColdStoreSourcePolicy make_cold_store_source_policy(
     size_t ram_cap_bytes,
     size_t total_expert_bytes) {
     constexpr size_t MiB = 1ULL << 20;
-    constexpr size_t GiB = 1ULL << 30;
 
     ColdStoreSourcePolicy policy;
     policy.use_native_cold_store =
@@ -44,8 +43,6 @@ inline ColdStoreSourcePolicy make_cold_store_source_policy(
         // Preserve adapter-backed SSD-only intent without using native offsets.
         policy.preload_cap_bytes = 0;
     }
-
-    (void)GiB;
     return policy;
 }
 
