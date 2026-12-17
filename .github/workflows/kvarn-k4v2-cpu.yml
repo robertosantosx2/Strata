@@ -36,6 +36,11 @@ jobs:
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -I engine/include \
             engine/src/core/kvarn_qsa_contract_test.cpp -o /tmp/kvarn_qsa
           /tmp/kvarn_qsa
+      - name: Compile and run QSA resident-page coherence contract
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -I engine/include \
+            engine/src/core/kvarn_qsa_residency_test.cpp -o /tmp/kvarn_residency
+          /tmp/kvarn_residency
       - name: Compile and run storage staging contract
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -I engine/include \
