@@ -45,6 +45,8 @@ int main(int argc, char** argv) {
     if (argc != 2) throw std::runtime_error("usage: kvarn_k4v2_golden_compare <fixture-dir>");
     const std::string dir=argv[1];
     Config cfg; cfg.head_dim=256; cfg.group=128; cfg.key_bits=4; cfg.value_bits=2; cfg.sinkhorn_iters=8;
+    auto raw_k=load<float>(dir,"k_raw_f32",128*256);
+    auto raw_v=load<float>(dir,"v_raw_f32",128*256);
     auto h_ref_u16=load<std::uint16_t>(dir,"hadamard_f16",256*256);
     auto kr_u16=load<std::uint16_t>(dir,"k_rot_f16",128*256);
     auto vr_u16=load<std::uint16_t>(dir,"v_rot_f16",128*256);
