@@ -57,7 +57,11 @@ inline bool kvarn_plan_prefix_restore(const KvarnSnapshotExtent& snapshot,
                                       KvarnPrefixRestorePlan& out) noexcept {
     KvarnPrefixRestorePlan plan{};
     plan.requested_tokens = requested_tokens;
+    const std::uint64_t compressed_visible = snapshot.visible_tokens > kKvarnSnapshotSinkTokens
+        ? snapshot.visible_tokens - kKvarnSnapshotSinkTokens : 0;
     if (snapshot.retained_lower_bound > snapshot.visible_tokens ||
+        snapshot.canonical_tiles != compressed_visible / kKvarnSnapshotTileTokens ||
+        snapshot.fp16_tail_tokens != compressed_visible % kKvarnSnapshotTileTokens ||
         requested_tokens < snapshot.retained_lower_bound ||
         requested_tokens > snapshot.visible_tokens) {
         out = plan;
