@@ -171,3 +171,54 @@ As of this report, our PRs #14–#20 were published in our own fork. No evidence
 - https://github.com/catonooka/nefon/pull/40
 - https://github.com/catonooka/nefon/pull/57
 - https://github.com/robertosantosx2/Strata/tree/research/kvarn-runtime-integration-20261216
+
+
+## 8. Code-level review findings — 2026-12-18
+
+The following points were checked against the actual source at the reviewed PR heads, not inferred from PR descriptions.
+
+### 8.1 Anbeeld #10071 has a real transaction/snapshot architecture
+
+The current successor already implements much of the lifecycle we had identified as a possible differentiator:
+
+- `engine/include/strata/kernels/kv_ext.hpp`: `KvExtState` carries committed/sealed frontiers, a monotonic per-layer `epoch`, pending bounds and status. `KvExtAppend` carries `expected_epoch`.
+- `engine/src/kernels/cuda/kv_ext.cu`: append validation checks the committed frontier and expected epoch; prepare exposes pending bounds without publishing; commit validates accepted rows and advances the epoch; publication is a separate operation. Multi-layer commit and journal save/restore APIs are present.
+- `engine/src/core/kv_ext_runtime.cpp`: prompt staging is provisional, selected committed pages are resolved after indexer selection, transient prompt pages are released on exit, and commit/publish are separate.
+- `engine/src/core/kv_ext_snapshot.cpp`: restore invalidates the streaming map and affine-valid tags, restores canonical records plus exact tail rows, advances the destination epoch, and handles prefix/rewind and slot-copy paths.
+
+**Consequence:** our append transaction and snapshot contracts are not, by themselves, a unique missing feature in #10071. We should not submit a duplicate transaction/snapshot subsystem. Our value is to independently verify edge cases and format compatibility against the pinned Huawei reference.
+
+### 8.2 The most important codec discrepancy is the KVarN feature width
+
+At the reviewed #10071 head, `engine/include/strata/kernels/kv_ext.hpp` declares:
+
+- `kKvExtHeadDim = 256`
+- `kKvExtGroupTokens = 128`
+- `kKvExtKvarnWidth = 128`
+- `kKvExtSlicesPerHead = 2`
+
+The two 128-feature slices per KV head are encoded as separate records. Each record is 8,960 bytes for K4 (8,192 packed-code bytes plus 768 bytes of affine metadata). This is a deliberate layout and is not the same codec geometry as the pinned Huawei golden we validated: one D=256, G=128 K plane and one D=256, G=128 V plane, with the full 256-feature transform/normalization domain.
+
+This is not proof that #10071 is incorrect; it is proof that its K4V2 record cannot be declared bit-identical to our D=256/G=128 Huawei fixture without an explicit compatibility path or a new golden comparison. Splitting a 256-wide head into two 128-wide transforms changes the transform and normalization domains. The exact K/V axes, transform order, iteration count, packing and metadata must be compared before claiming upstream parity.
+
+The #10071 diff adds `kv_kvarn_codec_test`, CUDA codec parity and attention parity tests, but the reviewed diff contains no reference to the pinned `huawei-csl/KVarN` source or to an upstream golden fixture. The LEONES fixture therefore remains useful as an independent external oracle.
+
+### 8.3 Nefon is the closer numerical reference for D=256/G=128
+
+At the reviewed Nefon #57 head, `nefon/csrc/attention/qsa_paged_int8.cu` has QSA KVarN write/flush and attention paths instantiated at D=256, with a 128-token group, rotated sink/tail storage and K4V2/K4V4 modes. `nefon/include/kvarn_kv.cuh` describes separate K and V axes and their asymmetric reconstruction equations.
+
+Nefon is therefore the more relevant code reference for the target D=256/G=128 quantization geometry. Its PR #57 adds optional projection-preserving K-row scaling and split-KV inverse-WHT hoisting, plus a Sinkhorn LDS determinism fix. These are worthwhile experiments, not defaults to import: they change numerical behavior or execution order and need our own pinned-golden and attention-parity runs.
+
+Nefon's prefix ring (PR #18) is a host-DRAM/chunk-DMA prefix-reuse design with compact KVarN slots and sub-block tail snapshots. It is not equivalent to Anbeeld's four-token CLOCK code-page cache and is not a direct implementation of our canonical-host/selective-QSA-residency design.
+
+### 8.4 What remains a legitimate contribution opportunity
+
+1. **A pinned Huawei compatibility gate for Strata.** Add a D=256/G=128 K4V2 fixture generated from the pinned Huawei commit, with exact code/metadata/payload checks and explicit numerical tolerances for intermediates. Keep the 128-slice format as a distinct format/version if that is the intended upstream choice; do not silently conflate the two.
+2. **A compatibility decision for the first Qwen4 route.** Decide whether the target runtime should use full-width D=256 KVarN records or the two-slice D=128 record ABI. Record the quality, memory and throughput trade-off rather than assuming equal semantics.
+3. **Targeted lifecycle adversarial tests.** Independently test zero/partial/full accepted prefixes, failure between prepare and publish, prefix restore inside a compressed group, rewind/reseal, slot reuse, stale page refill after invalidation, and graph replay with changing live positions. #10071 has substantial implementations here; the contribution would be missing independent coverage or a demonstrated defect, not replacement architecture.
+4. **QSA residency tests across codec layouts.** Validate that four-token pages select the correct 4-token slice from each of the two 128-feature records (if that ABI is retained), or from the full-width record (if compatibility mode is added), including K/V asymmetric strides and metadata sharing.
+5. **Numerical optimization experiments.** Reproduce Nefon #57's s_PP and inverse-WHT hoist independently against our golden fixture and attention outputs. Keep them opt-in until the quality/performance trade-off is measured on the target hardware.
+
+### 8.5 Updated recommendation
+
+Do not start a competing streaming/runtime PR. The next engineering artifact should be a narrow **codec compatibility decision and golden test plan**. The first implementation PR, if justified after that decision, should add only the missing compatibility fixture/adapter or a specific failing lifecycle test. Keep Anbeeld #10071 as the primary Strata runtime implementation to review, and Nefon as the D=256 numerical/QSA reference. No upstream maintainers have been contacted by this review.
