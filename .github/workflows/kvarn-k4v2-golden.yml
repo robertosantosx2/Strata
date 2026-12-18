@@ -1,6 +1,7 @@
 name: KVarN upstream K4V2 golden parity
 
 on:
+  workflow_dispatch:
   pull_request:
     branches:
       - "research/kvarn-runtime-integration-20261216"
