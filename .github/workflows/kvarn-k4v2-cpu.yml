@@ -1,6 +1,7 @@
 name: KVarN CPU contract checks
 
 on:
+  # Also dispatchable manually against the integration ref.
   workflow_dispatch:
   pull_request:
     branches:
