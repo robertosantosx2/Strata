@@ -1,6 +1,7 @@
 name: KVarN upstream K4V2 golden parity
 
 on:
+  # Also dispatchable manually against the integration ref.
   workflow_dispatch:
   pull_request:
     branches:
