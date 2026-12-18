@@ -222,3 +222,23 @@ Nefon's prefix ring (PR #18) is a host-DRAM/chunk-DMA prefix-reuse design with c
 ### 8.5 Updated recommendation
 
 Do not start a competing streaming/runtime PR. The next engineering artifact should be a narrow **codec compatibility decision and golden test plan**. The first implementation PR, if justified after that decision, should add only the missing compatibility fixture/adapter or a specific failing lifecycle test. Keep Anbeeld #10071 as the primary Strata runtime implementation to review, and Nefon as the D=256 numerical/QSA reference. No upstream maintainers have been contacted by this review.
+
+
+## 9. Contribution-program alignment: mainstream llm.asm
+
+This KVarN work must follow the contribution program established for mainstream `alesha-pro/llm.asm` / SuperAlesha:
+
+1. **Identify** the actual upstream need and its owner before proposing code.
+2. **Trace** existing implementations, dependencies, lifecycle and upstream decisions.
+3. **Simplify** the proposal to the smallest independent contribution that is not already covered.
+4. **Execute** through focused, reviewable PRs with reproducible evidence and a clean integration checkpoint.
+
+LEONES is the coordination and evidence layer. Strata is a source of reusable experiments, contracts and measurements—not the destination for integration by default. The destination for an accepted reusable contribution is the mainstream llm.asm program, after tracing the relevant upstream subsystem and obtaining maintainer direction where ownership or architecture overlaps.
+
+Consequences for this KVarN effort:
+
+- Do not treat `Niko1221/Strata` as the final upstream destination merely because the experiment originated in Strata.
+- Do not duplicate the mainstream paged-KV implementation or submit a second scheduler/representation implementation where an upstream equivalent already exists.
+- Keep representation/codec, residency/scheduling and persistence as separate concerns. Share lifecycle contracts (ownership, lease/pin, generation, fence/event, cancellation, drain, transactional publish, rollback and accounting), not competing implementations.
+- Maintain one canonical PR per contribution. Parallelize only independent workstreams; reconcile dependencies and live PR status before changing, closing or replacing any PR.
+- The next step is not a runtime implementation PR. It is to map the KVarN evidence to the mainstream llm.asm dependency graph and identify the smallest genuinely missing reusable contribution. Any upstream communication or PR must be based on that trace and must not imply that this Strata fork already has a production backend.
