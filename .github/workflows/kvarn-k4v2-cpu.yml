@@ -1,6 +1,7 @@
 name: KVarN CPU contract checks
 
 on:
+  workflow_dispatch:
   pull_request:
     branches:
       - "research/kvarn-runtime-integration-20261216"
