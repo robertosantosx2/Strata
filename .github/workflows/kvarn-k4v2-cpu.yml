@@ -41,6 +41,11 @@ jobs:
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -I engine/include \
             engine/src/core/kvarn_qsa_residency_test.cpp -o /tmp/kvarn_residency
           /tmp/kvarn_residency
+      - name: Compile and run snapshot prefix restore contract
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -I engine/include \\
+            engine/src/core/kvarn_qsa_snapshot_prefix_test.cpp -o /tmp/kvarn_snapshot_prefix
+          /tmp/kvarn_snapshot_prefix
       - name: Compile and run storage staging contract
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -I engine/include \
