@@ -77,6 +77,11 @@ int main() {
           "prefix at retained frontier remains eligible");
     check(!kvarn_snapshot_extent(256, 257, snapshot),
           "reject malformed retained lower bound");
+    KvarnSnapshotExtent inconsistent{};
+    check(kvarn_snapshot_extent(512, 0, inconsistent), "derive consistent extent for corruption test");
+    ++inconsistent.canonical_tiles;
+    check(!kvarn_plan_prefix_restore(inconsistent, 385, plan),
+          "reject inconsistent tile count instead of planning partial restore");
 
     // Reusing a plan object after a miss must not leak a previous valid plan.
     check(kvarn_snapshot_extent(260, 0, snapshot), "derive snapshot for plan reset");
